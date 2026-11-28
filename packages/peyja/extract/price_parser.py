@@ -19,13 +19,18 @@ from dataclasses import dataclass, field
 # ---------- نرمال‌سازی ارقام ----------
 _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
-_UNIT_WORDS = r"(?:تومان|تومن|توم|ت\b|tmn|toman|IRT|IRR)"
+_PERSIAN_LATIN_LETTER = r"[A-Za-z\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc\u06c0-\u06d3]"
+_UNIT_WORDS = rf"(?:(?:تومان|تومن|توم)ه?(?!{_PERSIAN_LATIN_LETTER})|ت(?!{_PERSIAN_LATIN_LETTER})|tmn|toman|IRT|IRR|(?<![A-Za-z])t(?![A-Za-z0-9\-]))"
 _SPEC_UNIT_AFTER_RE = re.compile(
-    r"^\s*(?:mil|ml|gr|g|cc|kg|گرم|میل|میلی|لیتر|تایی|عددی|درصد|%|ساعته|ساعت|روزه|تومنی)\b",
+    r"^\s*(?:mil|ml|gr|g|cc|kg|گرم|میل|میلی|لیتر|تایی|عددی|درصد|%|ساعته|ساعت|روزه|تومنی|تومانی)\b",
     re.IGNORECASE,
 )
 _CONTACT_OR_CODE_BEFORE_RE = re.compile(
     r"(?:واتس\s*اپ|واتساپ|تماس|تلفن|موبایل|همراه|پشتیبانی|شماره\s*تماس|کد\s*تخفیف|کد\s*سفارش|کد\s*محصول|کد)(?:\s*[:=])?\s*$",
+    re.IGNORECASE,
+)
+_GIVEAWAY_BEFORE_RE = re.compile(
+    r"(?:جایزه|قرعه\s*کشی|گیفت\s*کارت|کارت\s*هدیه|بن\s*(?:تخفیف|خرید))[^0-9]{0,36}$",
     re.IGNORECASE,
 )
 _NON_PRICE_PREFIX_RE = re.compile(
@@ -37,8 +42,9 @@ _NON_PRICE_PREFIX_RE = re.compile(
 def _is_non_price_span(
     t: str, start: int, end: int, raw: str, *, has_unit: bool, num_val: int | None = None
 ) -> bool:
-    """تشخیص اعداد غیرقیمتی: تلفن/واتساپ، کد تخفیف، سال، حجم/وزن (۴.۱ گرم / ۱۰۰ میل)، قسط، شماره رنگ."""
+    """تشخیص اعداد غیرقیمتی: تلفن/واتساپ، کد تخفیف، سال، حجم/وزن (۴.۱ گرم / ۱۰۰ میل)، قسط، جایزه، شماره رنگ."""
     before_1 = t[start - 1] if start > 0 else " "
+    before_48 = t[max(0, start - 48) : start]
     before_32 = t[max(0, start - 32) : start]
     after = t[end : min(len(t), end + 24)]
 
@@ -51,8 +57,14 @@ def _is_non_price_span(
     if _CONTACT_OR_CODE_BEFORE_RE.search(before_32) and not has_unit:
         return True
 
-    # قسط («۴ قسط ۴۲۰ تومنی») یا صفتِ قسط («تومنی»)
-    if re.search(r"قسط[^0-9]{0,12}$", before_32) or re.match(r"^\s*تومنی\b", after):
+    # جایزه / گیفت‌کارت / قرعه‌کشی («جایزه: گیفت کارت ۱ میلیون تومانی»)
+    if _GIVEAWAY_BEFORE_RE.search(before_48) and not re.search(r"قیمت\s*(?:[:=])?\s*$", before_32):
+        return True
+
+    # قسط («۴ قسط ۴۲۰ تومنی») یا صفتِ مبلغ («۱ میلیون تومانی»)
+    if re.search(r"قسط[^0-9]{0,12}$", before_32) or re.match(
+        r"^\s*(?:تومنی|تومانی)(?![A-Za-z\u0600-\u06ff])", after
+    ):
         return True
 
     # واحدِ مشخصه‌ی غیرقیمتی بعد از عدد («۴.۱ گرم»، «۱۰۰ میل»، «۲۴ ساعته»)
@@ -315,13 +327,13 @@ def parse_price_fa(text: str) -> PriceParseResult:
             else:
                 candidates.append(PriceCandidate(val, m.group(0), "current", 0.95, [note]))
 
-    # الگوی ساده با واحد: «۴۸۰ هزار تومان» «۲٬۵۰۰٬۰۰۰ تومان» «۴ میلیون تومان»
+    # الگوی ساده با واحد: «۴۸۰ هزار تومان» «۲٬۵۰۰٬۰۰۰ تومان» «۴ میلیون تومان» «98t»
     for m in _plain_with_unit_pattern().finditer(t):
         if _overlaps(m, discount_spans):
             continue
-        if _is_non_price_span(t, m.start(), m.end(), m.group(0), has_unit=True):
-            continue
         num = _to_int(m.group("num"))
+        if _is_non_price_span(t, m.start(), m.end(), m.group(0), has_unit=True, num_val=num):
+            continue
         unit = m.group("unit")
         if unit in ("میلیون", "میل"):
             val = num * 1_000_000

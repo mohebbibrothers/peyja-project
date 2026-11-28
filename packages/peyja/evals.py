@@ -406,21 +406,64 @@ def render_verification_sheet(samples: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _thumb_data_uri(image_path: str | None, max_px: int = 180) -> str | None:
+    """تبدیل تصویر محلی محصول به data URI فشرده برای نمایش آفلاین در برگه‌ی تأیید."""
+    if not image_path:
+        return None
+    from pathlib import Path
+
+    p = Path(image_path)
+    if not p.is_file():
+        return None
+    import base64
+    import io
+
+    try:
+        from PIL import Image
+
+        with Image.open(p) as im:
+            rgb = im.convert("RGB")
+            rgb.thumbnail((max_px, max_px))
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=72, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        raw = p.read_bytes()
+        if len(raw) > 350_000:
+            return None
+        ext = p.suffix.lower().lstrip(".") or "jpeg"
+        mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+        return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+
+
 def render_verification_html(samples: list[dict[str, Any]]) -> str:
-    """برگه‌ی تأییدِ تعاملی (HTML) — تیک‌خور، کپشن کامل، دکمه‌ی «خروجیِ اصلاحات».
+    """برگه‌ی تأییدِ تعاملی (HTML) — تصویر محصول، تیک‌خور، کپشن کامل، دکمه‌ی «خروجیِ اصلاحات».
 
     مشکلات نسخه‌ی قبلی اینجا حل شد: کپشن خلاصه نمی‌شود، ☐ واقعاً تیک می‌خورد،
-    اصلاحات به‌صورت JSON قابل کپی و بازگردانی است.
+    تصویر واقعی محصول کنار کپشن نمایش داده می‌شود، و اصلاحات به‌صورت JSON قابل کپی و بازگردانی است.
     """
     import html
     import json as _json
 
+    cats = ("", "skincare", "makeup", "perfume", "haircare", "deo_fragrance", "hygiene", "other")
     rows = []
     for s in samples:
         syn = " 🧪synthetic" if s.get("synthetic") else ""
+        seller = str(s.get("source_username") or s.get("seller") or "")
+        seller_badge = f' <span class="seller">@{html.escape(seller)}</span>' if seller else ""
         cap = html.escape(s.get("caption") or "")
+        thumb_uri = _thumb_data_uri(s.get("image_path"))
+        thumb_html = (
+            f'<img class="thumb" src="{thumb_uri}" alt="{html.escape(str(s["id"]))}">'
+            if thumb_uri
+            else '<div class="thumb empty">بدون تصویر</div>'
+        )
         vals: dict[str, str] = {
+            "product_name": str(s.get("product_name") or ""),
             "price_toman": str(s.get("price_toman") if s.get("price_toman") is not None else ""),
+            "old_price_toman": str(
+                s.get("old_price_toman") if s.get("old_price_toman") is not None else ""
+            ),
             "category": str(s.get("category") or ""),
             "brand": str(s.get("brand") or ""),
             "shades": "،".join(map(str, s.get("shades", []))),
@@ -429,9 +472,18 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
             "stock_state": str(s.get("stock_state") or "unknown"),
         }
         original = _json.dumps(vals, ensure_ascii=False)
+        cat_opts = "".join(
+            f'<option value="{html.escape(c)}"{" selected" if c == vals["category"] else ""}>'
+            f"{c or '— دسته / غیرمحصول —'}</option>"
+            for c in cats
+        )
+        if vals["category"] not in cats:
+            cat_opts += f'<option value="{html.escape(vals["category"])}" selected>{html.escape(vals["category"])}</option>'
         fields = (
-            f'<input data-f="price_toman" value="{vals["price_toman"]}" data-orig="{vals["price_toman"]}" style="width:9rem" placeholder="تومان">'
-            f'<input data-f="category" value="{vals["category"]}" data-orig="{vals["category"]}" style="width:6.5rem" placeholder="دسته">'
+            f'<input data-f="product_name" value="{html.escape(vals["product_name"])}" data-orig="{html.escape(vals["product_name"])}" style="width:11rem" placeholder="نام محصول (یا خالی)">'
+            f'<input data-f="price_toman" value="{vals["price_toman"]}" data-orig="{vals["price_toman"]}" style="width:8rem" placeholder="قیمت (تومان)">'
+            f'<input data-f="old_price_toman" value="{vals["old_price_toman"]}" data-orig="{vals["old_price_toman"]}" style="width:7.5rem" placeholder="قیمت قبلی">'
+            f'<select data-f="category" data-orig="{html.escape(vals["category"])}">{cat_opts}</select>'
             f'<input data-f="brand" value="{html.escape(vals["brand"])}" data-orig="{html.escape(vals["brand"])}" style="width:6.5rem" placeholder="برند">'
             f'<input data-f="shades" value="{html.escape(vals["shades"])}" data-orig="{html.escape(vals["shades"])}" style="width:5.5rem" placeholder="شیدها">'
             f'<input data-f="colors" value="{html.escape(vals["colors"])}" data-orig="{html.escape(vals["colors"])}" style="width:7rem" placeholder="رنگ‌ها">'
@@ -446,7 +498,8 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
         rows.append(
             f'<div class="row" data-id="{s["id"]}" data-original=\'{html.escape(original)}\'>'
             f'<label class="ok"><input type="checkbox" class="verify"> تأیید</label>'
-            f'<div class="meta"><b>{s["id"]}{syn}</b><div class="cap">{cap}</div></div>'
+            f"{thumb_html}"
+            f'<div class="meta"><b>{s["id"]}{syn}</b>{seller_badge}<div class="cap">{cap}</div></div>'
             f'<div class="fields">{fields}</div></div>'
         )
     body = "\n".join(rows)
@@ -458,9 +511,12 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
  h1{font-size:1.2rem} .bar{position:sticky;top:0;background:#111827;padding:.6rem 0;z-index:5}
  .row{display:flex;gap:.8rem;align-items:flex-start;background:#1f2937;border-radius:.6rem;padding:.7rem;margin:.5rem 0}
  .ok{display:flex;align-items:center;gap:.35rem;white-space:nowrap;padding-top:.3rem}
- .meta{flex:1;min-width:0} .cap{white-space:pre-wrap;font-size:.82rem;color:#9ca3af;max-height:6.5rem;overflow:auto}
- .fields{display:flex;flex-wrap:wrap;gap:.35rem}
- input,select{background:#374151;color:#f9fafb;border:.5px solid #4b5632;border-radius:.35rem;padding:.3rem .45rem;font-size:.82rem}
+ .thumb{width:92px;height:92px;object-fit:cover;border-radius:.5rem;border:1px solid #374151;flex-shrink:0;background:#0b1220}
+ .thumb.empty{display:flex;align-items:center;justify-content:center;font-size:.7rem;color:#6b7280}
+ .seller{font-size:.75rem;color:#93c5fd;margin-right:.4rem;direction:ltr;display:inline-block}
+ .meta{flex:1;min-width:0} .cap{white-space:pre-wrap;font-size:.82rem;color:#9ca3af;max-height:7.5rem;overflow:auto;margin-top:.2rem}
+ .fields{display:flex;flex-wrap:wrap;gap:.35rem;max-width:34rem}
+ input,select{background:#374151;color:#f9fafb;border:.5px solid #4b5563;border-radius:.35rem;padding:.3rem .45rem;font-size:.82rem}
  button{background:#2563eb;color:#fff;border:0;border-radius:.5rem;padding:.55rem 1rem;font-size:.95rem;cursor:pointer;margin-left:.5rem}
  textarea{width:97%;height:10rem;background:#0b1220;color:#a7f3d0;border-radius:.5rem;padding:.6rem;font-size:.8rem}
  .row.done{opacity:.55} .tag{font-size:.75rem;background:#065f46;border-radius:.4rem;padding:.15rem .5rem}
@@ -472,11 +528,11 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
  <button onclick="makeReport()">ساختِ خروجیِ اصلاحات</button>
  <button onclick="document.getElementById('out').select();document.execCommand('copy')">کپیِ خروجی</button>
 </div>
-<p style="font-size:.85rem;color:#9ca3af">کپشن‌ها کامل‌اند. برای هر ردیف: اگر درست است ☑ بزنید؛
-اگر غلط است فیلدها را همان‌جا اصلاح کنید (و ☐ را باز بگذارید). در پایان «ساختِ خروجیِ اصلاحات»
-را بزنید و متن JSON را برای پیجا بفرستید.<br>
-راهنمای موجودی (این ستون تأییدنشده است — نکته‌ی ۳): <b>in_stock</b>=«موجود» ·
-<b>on_request</b>=«قیمت/موجودی با استعلام در دایرکت/کامنت» · <b>unknown</b>=«نامشخص».</p>
+<p style="font-size:.85rem;color:#9ca3af">کپشن‌ها و تصاویر واقعی کامل‌اند. برای هر ردیف: اگر درست است ☑ بزنید؛
+اگر غلط است (یا این ردیف غیرمحصول است: مثل قرعه‌کشی/اطلاعیه) فیلدها را اصلاح کنید و ☐ را باز بگذارید.
+برای پست غیرمحصول، <code>category</code> را روی «— دسته / غیرمحصول —» و قیمت را خالی بگذارید.
+در پایان «ساختِ خروجیِ اصلاحات» را بزنید و متن JSON را برای پیجا بفرستید.<br>
+راهنمای موجودی: <b>in_stock</b>=«موجود» · <b>on_request</b>=«قیمت/موجودی با استعلام در دایرکت/کامنت» · <b>unknown</b>=«نامشخص».</p>
 __ROWS__
 <h2 style="font-size:1rem">خروجیِ اصلاحات (JSON)</h2>
 <textarea id="out" readonly></textarea>

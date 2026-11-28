@@ -208,5 +208,25 @@
     "id": "adv-042",
     "caption": "ادکلن مردانه سال 2025 | کد تخفیف : ۲۰۲۴۱۲۰۱",
     "expected": {"category": "perfume", "price_toman": null}
+  },
+  {
+    "id": "adv-043",
+    "caption": "بی بی کرم و سی سی کرم و لنز رنگی و لنز چشم طبیعی",
+    "expected": {"category": "makeup"}
+  },
+  {
+    "id": "adv-044",
+    "caption": "ماسک ورقه‌ای آبرسان پوست صورت قیمت 98t",
+    "expected": {"category": "skincare", "price_toman": 98000}
+  },
+  {
+    "id": "adv-045",
+    "caption": "کرم مو و برس مو بامبو برای جلوگیری از گره موها",
+    "expected": {"category": "haircare"}
+  },
+  {
+    "id": "adv-046",
+    "caption": "مسابقه بلک فرایدی باشگاه مشتریان! جایزه این پست: گیفت کارت ۱ میلیون تومانی برای ۳ نفر",
+    "expected": {"category": null, "price_toman": null}
   }
 ]

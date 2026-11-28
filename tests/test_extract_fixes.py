@@ -9,8 +9,11 @@
 6. سایز/حجم فقط با پیشوند «سایز» درمی‌آمد («شماره ۱۲»، «۹۰ میل» گم می‌شد).
 """
 
+from pathlib import Path
+
 from peyja.extract.caption import analyze_caption
 from peyja.extract.pipeline import ExtractionPipeline, _guess_category
+from peyja.extract.price_parser import parse_price_fa
 
 
 def test_volume_is_not_price() -> None:
@@ -93,3 +96,87 @@ def test_shade_is_first_class_not_color_not_size() -> None:
     assert "90" not in s3.shades
     # بدون لنگرِ آرایشی، عددِ برهنه شید نیست
     assert analyze_caption("کرم ضد آفتاب SPF50 مناسب پوست چرب ۲۵").shades == []
+
+
+def test_real_ig_batch2_non_holdout_fixes() -> None:
+    """تضمین رفع باگ‌های کشف‌شده روی پست‌های واقعی غیرholdout: رنگ/جایزه/واحد t/برند/چندمحصوله."""
+    from peyja.extract.catalog import find_brand
+    from peyja.extract.pipeline import ExtractionPipeline
+
+    # ۱) تله‌ی رنگ: «مشتریان» ≠ شتری، «کرم مو / بی بی کرم» ≠ کرم، «Midnight Rose» ≠ rose
+    assert "شتری" not in analyze_caption("باشگاه مشتریان بلک فرایدی").colors
+    assert "کرم" not in analyze_caption("کرم مو پنتن و بی بی کرم گارنیر و رژلب کرمی").colors
+    assert "rose" not in analyze_caption("عطر Trésor Midnight Rose زنانه").colors
+
+    # ۲) تله‌ی جایزه و واحد قیمت کوتاه (t)
+    giveaway = ExtractionPipeline.extract_signals_fa(
+        "جایزه این پست: گیفت کارت ۱ میلیون تومانی سفیر برای ۳ نفر"
+    )
+    assert giveaway["price_toman"] is None
+    p_t = ExtractionPipeline.extract_signals_fa("قیمت رژلب فلورمار: 32t و ریمل اسنس: 98t")
+    assert p_t["price_toman"] == 32000
+
+    # ۳) برندهای واقعی جدید و املای جایگزین
+    assert find_brand("بی بی کرم گارنیر") == "گارنیه"
+    assert find_brand("کرم مو پنتن") == "پنتن"
+    assert find_brand("رژلب کرمی تاپفیس") == "تاپ فیس"
+    assert find_brand("پودر فیکس فلور مار") == "فلورمار"
+
+    # ۴) تجمیع درست چندمحصوله (۳ محصول قیمت‌دار ← ۳ خروجی، نه ۶ خروجی تکراری)
+    multi = ExtractionPipeline.extract_multi_fa(
+        "بی بی کرم گارنیر عالیه\nریمل اسنس صورتی\nرژ لب فلورمار مات\n"
+        "---\nقیمت بی بی کرم گارنیر:115t\nقیمت ریمل اسنس صورتی:98t\nقیمت رژلب فلورمار:32t"
+    )
+    assert len(multi) == 3
+    assert [m["price_toman"] for m in multi] == [115000, 98000, 32000]
+    assert [m["category"] for m in multi] == ["makeup", "makeup", "makeup"]
+
+    # ۵) دوزبانه/نقطه‌گذاریِ فارسی، «۸ تومنه»، تجمیع تک‌محصولِ هم‌ریشه و برگه‌ی تأیید با تصویر
+    price_cand = parse_price_fa("قیمتش فقط 8 تومنه 🤩").current
+    assert price_cand is not None and price_cand.value_toman == 8000
+    assert set(analyze_caption("رنگ خاص،صورتی و طوسی، سبز یا آبی؟ حتی طلاییش").colors) >= {
+        "صورتی",
+        "طوسی",
+        "سبز",
+        "آبی",
+        "طلایی",
+    }
+    single_multi = ExtractionPipeline.extract_multi_fa(
+        "رژ لب کرمی تاپفیس\n---\nتقویت کننده و ترمیم کننده لب\n---\nرژ لب سبک با برند تاپ فیس"
+    )
+    assert len(single_multi) == 1
+    assert single_multi[0]["product_name"] == "رژ لب کرمی"
+    assert single_multi[0]["brand"] == "تاپ فیس"
+
+
+def test_verification_sheet_embeds_thumbnail_and_fields(tmp_path: Path) -> None:
+    from peyja.evals import render_verification_html
+
+    img = tmp_path / "item.png"
+    # 1x1 PNG معتبر
+    import base64
+
+    img.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        )
+    )
+    html_out = render_verification_html(
+        [
+            {
+                "id": "gold-999",
+                "source_username": "rozhia.shop",
+                "caption": "کرم آبرسان تست",
+                "product_name": "کرم آبرسان",
+                "price_toman": 420000,
+                "old_price_toman": 510000,
+                "category": "skincare",
+                "brand": "لورآل",
+                "image_path": str(img),
+            }
+        ]
+    )
+    assert "data:image/" in html_out
+    assert "@rozhia.shop" in html_out
+    assert 'data-f="product_name"' in html_out
+    assert 'data-f="old_price_toman"' in html_out

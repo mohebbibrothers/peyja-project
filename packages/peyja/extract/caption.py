@@ -76,7 +76,22 @@ LATIN_TONES = [
     "mocha",
     "wine",
 ]
-COLOR_PATTERN = re.compile("|".join(COLOR_WORDS + LATIN_TONES))
+_COLOR_BOUND_LETTER = r"[a-zA-Z\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc\u06c0-\u06d3]"
+_FA_COLOR_RE = re.compile(
+    rf"(?<!{_COLOR_BOUND_LETTER})("
+    + "|".join(re.escape(c) for c in sorted(COLOR_WORDS, key=len, reverse=True))
+    + rf")(?:های|ها|ش)?(?!{_COLOR_BOUND_LETTER})"
+)
+_LATIN_TONE_RE = re.compile(
+    r"(?<![a-zA-Z])(" + "|".join(re.escape(c) for c in LATIN_TONES) + r")(?![a-zA-Z])",
+    re.IGNORECASE,
+)
+_CREAM_PRODUCT_BEFORE_RE = re.compile(r"(?:بی\s*بی|سی\s*سی|bb|cc)\s*$", re.IGNORECASE)
+_CREAM_PRODUCT_AFTER_RE = re.compile(
+    r"^\s*(?:پودر|مو|دست|صورت|دور\s*چشم|ابرسان|آبرسان|مرطوب|ضد|ترمیم|پاک|شب|روز|لایه|نرم|گیاهی)"
+)
+_PROPER_NOUN_AROUND_RE = re.compile(r"(?:^[A-Z][a-z]+\s+$|^\s+[A-Z][a-z]+)")
+COLOR_PATTERN = _FA_COLOR_RE
 MATERIAL_WORDS = [
     "چرم",
     "جیر",
@@ -131,6 +146,49 @@ def _extract_shades(t: str) -> list[str]:
     return shades
 
 
+def _extract_colors(text: str) -> list[str]:
+    """استخراج رنگ با مرزِ واژه — ضد تله‌های «مشتریان»→شتری، «کرم مو»→کرم و «Midnight Rose»→rose.
+
+    در هشتگ‌های چسبیده (`#اسنسصورتی`) پس از جداسازی برندِ شناخته‌شده، رنگِ انتهایی حفظ می‌شود.
+    """
+    from peyja.extract.catalog import BRANDS, PRODUCT_TERMS
+
+    found: set[str] = set()
+    clean_text = text.replace("_", " ")
+    for m in _FA_COLOR_RE.finditer(clean_text):
+        word = m.group(1)
+        if word == "کرم":
+            before = clean_text[max(0, m.start() - 12) : m.start()]
+            after = clean_text[m.end() : min(len(clean_text), m.end() + 18)]
+            if _CREAM_PRODUCT_BEFORE_RE.search(before) or _CREAM_PRODUCT_AFTER_RE.match(after):
+                continue
+        found.add(word.lower())
+
+    # هشتگ‌های چسبیده‌ی فروشگاهی مثل #اسنسصورتی (فقط وقتی پیشوندِ برند/محصول داشته باشند)
+    prefixes = sorted({*BRANDS, *PRODUCT_TERMS}, key=len, reverse=True)
+    for tag in re.findall(r"#([^\s#]+)", text):
+        t_clean = tag.replace("_", " ")
+        for pref in prefixes:
+            if pref in t_clean and len(pref) >= 3:
+                rest = t_clean.replace(pref, " ")
+                for m in _FA_COLOR_RE.finditer(rest):
+                    if m.group(1) != "کرم":
+                        found.add(m.group(1).lower())
+                break
+
+    for m in _LATIN_TONE_RE.finditer(text):
+        raw = m.group(1)
+        before = text[max(0, m.start() - 16) : m.start()]
+        after = text[m.end() : min(len(text), m.end() + 16)]
+        # اگر در نامِ سری یا اسم خاص لاتینِ با حرف بزرگ آمده (مثل Midnight Rose / Rose Done)، رنگ نیست
+        if raw[0].isupper() and (
+            re.search(r"[A-Z][a-z]{2,}\s+$", before) or re.match(r"^\s+[A-Z][a-z]{2,}", after)
+        ):
+            continue
+        found.add(raw.lower())
+    return sorted(found)
+
+
 def analyze_caption(text: str | None) -> CaptionSignals:
     t = text or ""
     size_m = SIZE_PATTERN.search(t)
@@ -145,7 +203,7 @@ def analyze_caption(text: str | None) -> CaptionSignals:
             sizes.append(v)
     return CaptionSignals(
         prices=parse_price_fa(t),
-        colors=sorted({c.lower() for c in COLOR_PATTERN.findall(t)}),
+        colors=_extract_colors(t),
         sizes=sizes,
         materials=[m for m in MATERIAL_WORDS if m in t],
         hashtags=re.findall(r"#(\w+)", t),

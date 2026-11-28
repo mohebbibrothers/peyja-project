@@ -68,6 +68,26 @@ BRANDS: list[str] = [
     "گابرینی",
     "لپی‌کر",
     "lilyeve",
+    "گارنیر",
+    "پنتن",
+    "تاپ فیس",
+    "تاپفیس",
+    "تافیس",
+    "فلورمار",
+    "فلور مار",
+    "ایزابل",
+    "لانکوم",
+    "بوناچی",
+    "گریفین",
+    "کارنلی",
+    "میرادور",
+    "pantene",
+    "topface",
+    "flormar",
+    "isabelle",
+    "lancome",
+    "bonachy",
+    "griffin",
 ]
 
 # نگاشت هم‌ارزِ دوخطی (لاتین/املایی → نام فارسیِ کاتالوگ) — هم برای یکتاسازی کاتالوگ، هم ارزیابی
@@ -77,6 +97,19 @@ BRAND_ALIASES: dict[str, str] = {
     "kiko milano": "کیکو میلانو",
     "lilyeve": "لیلی‌یو",
     "لیلیو": "لیلی‌یو",
+    "گارنیر": "گارنیه",
+    "تاپفیس": "تاپ فیس",
+    "تافیس": "تاپ فیس",
+    "topface": "تاپ فیس",
+    "فلور مار": "فلورمار",
+    "flormar": "فلورمار",
+    "پنتن": "پنتن",
+    "pantene": "پنتن",
+    "isabelle": "ایزابل",
+    "lancome": "لانکوم",
+    "lancôme": "لانکوم",
+    "bonachy": "بوناچی",
+    "griffin": "گریفین",
     "isdin": "ایزیدین",
     "farmasi": "فارماسی",
     "numbuzin": "نامبوزین",
@@ -192,6 +225,7 @@ PRODUCT_TERMS: list[str] = [
     "ضد لک",
     "ضد جوش",
     "روشن کننده",
+    "ماسک ورقه ای",
     "ماسک صورت",
     "اسکراب بدن",
     "اسکراب",
@@ -207,6 +241,8 @@ PRODUCT_TERMS: list[str] = [
     "سرم صورت",
     "سرم ضد ریزش",
     "سرم مو",
+    "کرم مو",
+    "برس مو",
     "نرم کننده",
     "ماسک مو",
     "روغن مو",
@@ -221,6 +257,10 @@ PRODUCT_TERMS: list[str] = [
     "ریمل",
     "رژگونه",
     "رژ گونه",
+    "رژلب کرمی",
+    "رژ لب کرمی",
+    "رژ مایع",
+    "رژمایع",
     "رژ لب",
     "رژلب",
     "تینت لب",
@@ -234,6 +274,9 @@ PRODUCT_TERMS: list[str] = [
     "لیپگلس",
     "لیپ بالم",
     "بالم لب",
+    "لنز رنگی",
+    "لنز چشم",
+    "لنزچشم",
     "پالت سایه",
     "سایه چشم",
     "سایه",
@@ -289,6 +332,7 @@ TERM_CATEGORY: dict[str, str] = {
     "ضد لک": "skincare",
     "ضد جوش": "skincare",
     "روشن کننده": "skincare",
+    "ماسک ورقه ای": "skincare",
     "ماسک صورت": "skincare",
     "اسکراب بدن": "skincare",
     "اسکراب": "skincare",
@@ -310,6 +354,10 @@ TERM_CATEGORY: dict[str, str] = {
     "ریمل": "makeup",
     "رژگونه": "makeup",
     "رژ گونه": "makeup",
+    "رژلب کرمی": "makeup",
+    "رژ لب کرمی": "makeup",
+    "رژ مایع": "makeup",
+    "رژمایع": "makeup",
     "رژ لب": "makeup",
     "رژلب": "makeup",
     "تینت لب": "makeup",
@@ -323,6 +371,9 @@ TERM_CATEGORY: dict[str, str] = {
     "لیپگلاس": "makeup",
     "لیپ بالم": "makeup",
     "بالم لب": "makeup",
+    "لنز رنگی": "makeup",
+    "لنز چشم": "makeup",
+    "لنزچشم": "makeup",
     "پالت سایه": "makeup",
     "سایه چشم": "makeup",
     "سایه": "makeup",
@@ -357,13 +408,22 @@ TERM_CATEGORY: dict[str, str] = {
     "ماسک مو": "haircare",
     "روغن مو": "haircare",
     "سرم مو": "haircare",
+    "کرم مو": "haircare",
+    "برس مو": "haircare",
     "حالت دهنده": "haircare",
     "ادوپرفیوم": "perfume",
     "ادکلن": "perfume",
     "عطر": "perfume",
 }
 
-# واژه‌هایِ «دسته‌ای» (نه نامِ محصول) — در انتخابِ نام، فقط وقتی انتخابِ دیگری نیست
+# واژه‌هایِ «دسته‌ای» یا ویژگیِ غیرمستقل (فقط وقتی نام محصول مشخصی نباشد)
+BENEFIT_TERMS = {
+    "ترمیم کننده",
+    "روشن کننده",
+    "نرم کننده",
+    "حالت دهنده",
+    "مرطوب کننده",
+}
 CATEGORY_WORDS = {
     "خوشبو کننده",
     "خوشبوکننده",
@@ -388,6 +448,7 @@ CATEGORY_WORDS = {
     "پرایمر",
     "امپول",
     "نرم کننده",
+    *BENEFIT_TERMS,
 }
 
 # نرمال‌سازی: ZWNJ و «_» → فاصله (نگاشتِ موقعیت ۱:۱)، الف/ی/تای عربی → فارسی، ارقام → لاتین
@@ -410,7 +471,7 @@ _TRANS.update(
 )
 _TRANS.update({0x06F0 + i: chr(0x30 + i) for i in range(10)})  # ۰-۹ → 0-9
 _TRANS.update({0x0660 + i: chr(0x30 + i) for i in range(10)})  # ٠-٩ → 0-9
-_LETTER = r"[a-z\u0600-\u06ff]"
+_LETTER = r"[a-z\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc\u06c0-\u06d3]"
 _SUFFIX = r"(?:هایی|های|ها|ای)?"  # جمعِ فارسیِ مجاز: «اسپریای» = اسپری+ای
 _CACHE: dict[str, list[tuple[re.Pattern[str], str]]] = {}
 
@@ -461,10 +522,28 @@ def matched_terms(text: str, terms: list[str]) -> list[str]:
     return [h[2] for h in _all_matches(_compile(terms), fold(text))]
 
 
+_BRAND_RETURN_ALIAS: dict[str, str] = {
+    "گارنیر": "گارنیه",
+    "تاپفیس": "تاپ فیس",
+    "تافیس": "تاپ فیس",
+    "فلور مار": "فلورمار",
+    "pantene": "پنتن",
+    "topface": "تاپ فیس",
+    "flormar": "فلورمار",
+    "isabelle": "ایزابل",
+    "lancome": "لانکوم",
+    "bonachy": "بوناچی",
+    "griffin": "گریفین",
+}
+
+
 def find_brand(text: str) -> str | None:
     """برندِ نزدیک‌تر به ابتدای متن («ایزیدین» قبل از «فارماسی» در هر کپشن)."""
     hits = _all_matches(_compile(BRANDS), fold(text))
-    return hits[0][2] if hits else None
+    if not hits:
+        return None
+    raw = hits[0][2]
+    return _BRAND_RETURN_ALIAS.get(raw.lower(), raw)
 
 
 def find_product_name(text: str) -> str | None:

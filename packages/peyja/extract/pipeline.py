@@ -192,6 +192,7 @@ CATEGORY_MAP: dict[str, str] = {
     "ضدلک": "skincare",
     "روشن کننده": "skincare",
     "ماسک صورت": "skincare",
+    "ماسک ورقه ای": "skincare",
     "اسکراب": "skincare",
     # makeup
     "رژلب": "makeup",
@@ -216,7 +217,11 @@ CATEGORY_MAP: dict[str, str] = {
     "بالم لب": "makeup",
     "لیپ گلاس": "makeup",
     "لیپگلاس": "makeup",
-    "bb کرم": "makeup",  # کرم‌های پوشش‌دهنده = آرایشی (نه skincare)
+    "لنز چشم": "makeup",
+    "لنز رنگی": "makeup",
+    "بی بی کرم": "makeup",  # کرم‌های پوشش‌دهنده = آرایشی (نه skincare)
+    "سی سی کرم": "makeup",
+    "bb کرم": "makeup",
     "cc کرم": "makeup",
     # perfume
     "عطر": "perfume",
@@ -228,6 +233,8 @@ CATEGORY_MAP: dict[str, str] = {
     "ماسک مو": "haircare",
     "روغن مو": "haircare",
     "سرم مو": "haircare",
+    "کرم مو": "haircare",
+    "برس مو": "haircare",
     "پوست سر": "haircare",
     "حالت دهنده": "haircare",
     # hygiene (بهداشتیِ واقعی — طبق تأیید انسانیِ gold-033)
@@ -262,6 +269,7 @@ CATEGORY_FAMILY = {
     "آرایش": "makeup",
     "آرایشی": "makeup",
     "بهداشتی": "hygiene",
+    "موها": "haircare",
 }
 
 
@@ -622,13 +630,55 @@ class ExtractionPipeline:
             for s in spans
             if re.sub(r"#\S+", "", s).strip() and (find_product_name(s) or find_brand(s))
         ]
-        priced_spans = sum(1 for s in kept if parse_price_fa(s).current is not None)
+        priced_list = [s for s in kept if parse_price_fa(s).current is not None]
+        priced_spans = len(priced_list)
         if len(kept) >= 2:
             if priced_spans >= 2:
-                pool = kept
+                # اگر کپشن هم توضیح و هم «خط قیمت» مجزا دارد، نسخه‌های بی‌قیمت تکراری را ادغام/حذف کن
+                priced_sigs = {
+                    (find_product_name(s) or "", find_brand(s) or "") for s in priced_list
+                }
+                priced_brand_cats = {
+                    (
+                        find_brand(s),
+                        _guess_category(s) or find_product_category(s),
+                    )
+                    for s in priced_list
+                    if find_brand(s)
+                }
+                priced_names: set[str] = {
+                    pn for s in priced_list if (pn := find_product_name(s)) is not None
+                }
+
+                def _covered_by_priced(span: str) -> bool:
+                    pn = find_product_name(span) or ""
+                    br = find_brand(span) or ""
+                    cat = _guess_category(span) or find_product_category(span)
+                    if (pn, br) in priced_sigs:
+                        return True
+                    if br and (br, cat) in priced_brand_cats:
+                        return True
+                    return bool(not br and pn and any(pn in p or p in pn for p in priced_names))
+
+                deduped = [
+                    s
+                    for s in kept
+                    if parse_price_fa(s).current is not None or not _covered_by_priced(s)
+                ]
+                pool = deduped if len(deduped) >= 2 else priced_list
             else:
+                from peyja.extract.catalog import BENEFIT_TERMS
+
                 brands = {find_brand(s) for s in kept if find_brand(s)}
-                names = {find_product_name(s) for s in kept if find_product_name(s)}
+                names = {pn for s in kept if (pn := find_product_name(s)) is not None}
+                non_benefit = sorted(
+                    {n for n in names if n not in BENEFIT_TERMS}, key=len, reverse=True
+                )
+                # یکدست‌سازی نام‌های هم‌ریشه («رژ لب» و «رژ لب کرمی» = یک نوع محصول)
+                roots: list[str] = []
+                for n in non_benefit:
+                    if not any(n in r for r in roots):
+                        roots.append(n)
                 has_numbered = (
                     sum(
                         1
@@ -643,9 +693,17 @@ class ExtractionPipeline:
                     and not has_numbered
                     and not ExtractionPipeline.is_multi_caption(caption_text)
                 )
+                single_brand_benefit_split = (
+                    priced_spans == 0
+                    and len(brands) <= 1
+                    and len(roots) <= 1
+                    and not has_numbered
+                    and not ExtractionPipeline.is_multi_caption(caption_text)
+                )
                 if (
                     (len(names) <= 1 and len(brands) <= 1)
                     or single_priced_caption
+                    or single_brand_benefit_split
                     or (
                         has_long_prose
                         and not has_numbered
@@ -1039,7 +1097,7 @@ def _key_hits(folded: str, key: str) -> int:
     return n
 
 
-_LETTER_RE = re.compile(r"[A-Za-z\u0600-\u06FF]")
+_LETTER_RE = re.compile(r"[A-Za-z\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc\u06c0-\u06d3]")
 
 
 def _guess_category(text: str) -> str | None:
