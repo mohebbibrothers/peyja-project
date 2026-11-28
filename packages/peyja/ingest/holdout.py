@@ -61,12 +61,20 @@ def build_holdout_from_raw(
             continue
         if cap in seen_captions:
             continue
+        img_paths = [str(p) for p in (it.get("image_paths") or []) if p]
+        if not img_paths and it.get("image_path"):
+            img_paths = [str(it["image_path"])]
         raw_pool.append(
             {
                 "username": uname,
                 "ig_media_id": str(it.get("pk") or it.get("id") or it.get("ig_media_id") or ""),
                 "caption": cap,
-                "image_path": str(it.get("image_path") or "") or None,
+                "image_path": img_paths[0] if img_paths else None,
+                "image_paths": img_paths,
+                "media_type": it.get("media_type"),
+                "carousel_count": int(
+                    it.get("carousel_count") or len(it.get("carousel_media") or [])
+                ),
                 "has_price_hint": bool(_PRICE_HINT_RE.search(cap)),
                 "tag": str(it.get("_tag") or it.get("tag") or "imported"),
             }
@@ -134,6 +142,12 @@ def build_holdout_from_raw(
         }
         if row.get("image_path"):
             entry["image_path"] = row["image_path"]
+        if row.get("image_paths"):
+            entry["image_paths"] = row["image_paths"]
+        if row.get("media_type") is not None:
+            entry["media_type"] = row["media_type"]
+        if row.get("carousel_count"):
+            entry["carousel_count"] = row["carousel_count"]
         selected.append(entry)
         next_idx += 1
 

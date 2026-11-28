@@ -38,7 +38,9 @@ SIZE_PATTERN = re.compile(r"(?:سایز|سایزها|حجم|وزن|س)\s*[:\-]?\
 VOLUME_SUFFIX_PATTERN = re.compile(r"(?<![\d/.,])(\d{1,4})\s*(?:میل|ml|mil)\b")
 
 # ── شماره‌ی شید (shade): «شماره ۱۲» نه رنگ است نه سایز — فیلدِ مستقل ──────────
-SHADE_PATTERN = re.compile(r"(?:شماره|شماره‌ی|شید)\s*[:\-]?\s*(\d{1,2}(?:\s*[-–،,]\s*\d{1,2})*)")
+SHADE_PATTERN = re.compile(
+    r"(?:شماره(?:\s*(?:های|ها|ی))?|شید(?:\s*(?:های|ها|ی))?)\s*[:\-]?\s*(\d{2,3}(?:\s*[-–،,]\s*\d{2,3})*)(?![\d/])"
+)
 MAKEUP_ANCHORS = (
     "رژلب",
     "رژ لب",
@@ -61,9 +63,14 @@ MAKEUP_ANCHORS = (
     "شیگلم",
     "اسنس",
     "گلدن رز",
+    "کاتینکا",
+    "رژ مل",
 )
-SHADE_BLOCK_SUFFIX = re.compile(r"(?:میل|ml|mil|ساعت|گرم|رنگ|تایی|عدد|تومان|درصد|٪)\b")
-SHADE_BLOCK_PREFIX = re.compile(r"(?:حجم|وزن|ساعت|spf)\s*$", re.IGNORECASE)
+SHADE_BLOCK_SUFFIX = re.compile(r"(?:میل|ml|mil|ساعته|ساعت|روزه|گرم|رنگ|تایی|عدد|تومان|درصد|٪)\b")
+SHADE_BLOCK_PREFIX = re.compile(
+    r"(?:حجم|وزن|ساعت|spf|قیمت(?:\s*(?:محصول|فروش|تخفیفی|نهایی|قطعی))?)\s*[:=]?\s*$",
+    re.IGNORECASE,
+)
 LATIN_TONES = [
     "berry",
     "burgundy",
@@ -132,14 +139,19 @@ def _extract_shades(t: str) -> list[str]:
 
     for m in SHADE_PATTERN.finditer(tn):
         _add(normalize(m.group(1)))
-    has_anchor = any(a in tn.lower() for a in MAKEUP_ANCHORS)
+    tn_no_handles = re.sub(r"[@#][A-Za-z0-9_.\u0600-\u06ff]+", " ", tn)
+    has_anchor = any(a in tn_no_handles.lower() for a in MAKEUP_ANCHORS)
     if has_anchor:
-        for m in re.finditer(r"(?<![\d/.,])(\d{2})(?![\d/.,%])", tn):
+        for m in re.finditer(r"(?:ماتیکی|مات|شاین)\s+(\d{2,3})(?![\d/.,%])", tn_no_handles):
+            before_m = tn_no_handles[max(0, m.start() - 16) : m.start()]
+            if not re.search(r"قیمت\s*[:=]?\s*$", before_m):
+                _add(m.group(1))
+        for m in re.finditer(r"(?<![\d/.,])(\d{2})(?![\d/.,%])", tn_no_handles):
             raw = m.group(1)
             if any(raw in s for s in shades):
                 continue
-            after = tn[m.end() : m.end() + 8].lstrip()
-            before = tn[max(0, m.start() - 12) : m.start()]
+            after = tn_no_handles[m.end() : m.end() + 10].lstrip()
+            before = tn_no_handles[max(0, m.start() - 24) : m.start()]
             if SHADE_BLOCK_SUFFIX.match(after) or SHADE_BLOCK_PREFIX.search(before):
                 continue
             _add(raw)
@@ -147,7 +159,7 @@ def _extract_shades(t: str) -> list[str]:
 
 
 def _extract_colors(text: str) -> list[str]:
-    """استخراج رنگ با مرزِ واژه — ضد تله‌های «مشتریان»→شتری، «کرم مو»→کرم و «Midnight Rose»→rose.
+    """استخراج رنگ با مرزِ واژه — ضد تله‌های «مشتریان»→شتری، «کرم مو»→کرم، «فلفل صورتی»→صورتی و «Midnight Rose»→rose.
 
     در هشتگ‌های چسبیده (`#اسنسصورتی`) پس از جداسازی برندِ شناخته‌شده، رنگِ انتهایی حفظ می‌شود.
     """
@@ -157,11 +169,13 @@ def _extract_colors(text: str) -> list[str]:
     clean_text = text.replace("_", " ")
     for m in _FA_COLOR_RE.finditer(clean_text):
         word = m.group(1)
+        before = clean_text[max(0, m.start() - 16) : m.start()]
         if word == "کرم":
-            before = clean_text[max(0, m.start() - 12) : m.start()]
             after = clean_text[m.end() : min(len(clean_text), m.end() + 18)]
             if _CREAM_PRODUCT_BEFORE_RE.search(before) or _CREAM_PRODUCT_AFTER_RE.match(after):
                 continue
+        if word == "صورتی" and re.search(r"(?:فلفل|گریپ\s*فروت|پیاز|نمک)\s+$", before):
+            continue
         found.add(word.lower())
 
     # هشتگ‌های چسبیده‌ی فروشگاهی مثل #اسنسصورتی (فقط وقتی پیشوندِ برند/محصول داشته باشند)

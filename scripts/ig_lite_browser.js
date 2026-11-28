@@ -190,15 +190,35 @@
     if ((!pk && !code) || !username) return null;
     if (!pk) pk = code;
 
+    let carouselMedia = Array.isArray(node.carousel_media) ? node.carousel_media : [];
+    if (!carouselMedia.length) {
+      const sidecarEdges = node.edge_sidecar_to_children?.edges || [];
+      carouselMedia = sidecarEdges
+        .map((e) => e?.node)
+        .filter(Boolean)
+        .map((ch) => ({
+          id: ch.id || ch.pk || "",
+          media_type: ch.is_video ? 2 : 1,
+          image_versions2: ch.image_versions2 || (ch.display_url ? { candidates: [{ url: ch.display_url }] } : { candidates: [] }),
+          video_versions: ch.video_versions || (ch.video_url ? [{ url: ch.video_url }] : []),
+        }));
+    }
+
+    const videoVersions = Array.isArray(node.video_versions)
+      ? node.video_versions
+      : node.video_url
+      ? [{ url: node.video_url }]
+      : [];
+
     let candidates = node.image_versions2?.candidates || [];
     if (!candidates.length) {
       const urls = [];
       if (node.display_url) urls.push(node.display_url);
       if (node.thumbnail_src) urls.push(node.thumbnail_src);
       if (node.image_url) urls.push(node.image_url);
-      const sidecar = node.edge_sidecar_to_children?.edges || [];
-      for (const e of sidecar) {
-        if (e?.node?.display_url) urls.push(e.node.display_url);
+      for (const ch of carouselMedia) {
+        const u = ch?.image_versions2?.candidates?.[0]?.url || ch?.display_url;
+        if (u) urls.push(u);
       }
       candidates = [...new Set(urls)].map((url) => ({ url }));
     }
@@ -207,8 +227,8 @@
       pk,
       id: String(node.id || pk),
       code,
-      media_type: node.media_type || (node.carousel_media?.length ? 8 : 1),
-      product_type: node.product_type || "feed",
+      media_type: node.media_type || (carouselMedia.length ? 8 : videoVersions.length ? 2 : 1),
+      product_type: node.product_type || (videoVersions.length ? "clips" : "feed"),
       taken_at: node.taken_at || node.taken_at_timestamp || null,
       like_count:
         node.like_count ??
@@ -224,7 +244,9 @@
         full_name: userObj.full_name || "",
       },
       image_versions2: { candidates },
-      carousel_media: node.carousel_media || [],
+      carousel_media: carouselMedia,
+      video_versions: videoVersions,
+      video_duration: node.video_duration || null,
       _tag: `ig_${username}`,
     };
   }

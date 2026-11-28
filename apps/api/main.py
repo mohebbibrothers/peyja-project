@@ -7,6 +7,8 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from fastapi import FastAPI
 
@@ -15,13 +17,25 @@ from apps.api.catalog import router as catalog_router
 from apps.api.webhook import boxapi_webhook, boxapi_webhook_health
 from apps.api.webhook import router as webhook_router
 
-# لاگ عملیاتی: بدون این دو خط، سطح INFO زیر آستانه‌ی پیش‌فرض می‌ماند و تصمیمات
-# حلقه‌ی پاسخ در لاگ میزبان نامرئی می‌شود (تجربه‌ی تلخِ دیباگ ۱۴۰۵/۰۹/۰۵).
+# لاگ عملیاتی: هم stderr و هم فایل logs/peyja.log تا تحت Passenger هم قابل‌مشاهده بماند.
+_LOG_FMT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 if not logging.getLogger().handlers:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    logging.basicConfig(level=logging.INFO, format=_LOG_FMT)
+try:
+    _log_dir = Path("logs")
+    _log_dir.mkdir(parents=True, exist_ok=True)
+    _log_file = _log_dir / "peyja.log"
+    if not any(
+        isinstance(h, RotatingFileHandler)
+        and Path(getattr(h, "baseFilename", "")) == _log_file.resolve()
+        for h in logging.getLogger().handlers
+    ):
+        _fh = RotatingFileHandler(_log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+        _fh.setLevel(logging.INFO)
+        _fh.setFormatter(logging.Formatter(_LOG_FMT))
+        logging.getLogger().addHandler(_fh)
+except OSError:
+    pass
 logging.getLogger("peyja").setLevel(logging.INFO)
 
 

@@ -143,8 +143,29 @@ def _tokens(text: str | None) -> set[str]:
     return {w for w in fold(text or "").split() if w and w not in stop}
 
 
-def _product_match(g: dict[str, Any], p: dict[str, Any]) -> bool:
-    """محصولِ طلایی «پیدا شد» اگر: برند یکی/هم‌ارز/دربرگیرنده باشد یا نام‌ها هم‌پوشانی داشته باشند."""
+_GENERIC_PRODUCT_HEADS = frozenset(
+    {
+        "عطر",
+        "ادکلن",
+        "ادوپرفیوم",
+        "رژ",
+        "رژ لب",
+        "رژلب",
+        "کرم",
+        "سرم",
+        "شامپو",
+        "برس",
+        "ضد افتاب",
+        "ضدافتاب",
+        "بالم",
+        "تینت",
+        "پرفیوم",
+    }
+)
+
+
+def _product_match(g: dict[str, Any], p: dict[str, Any], *, strict_multi: bool = False) -> bool:
+    """محصولِ طلایی «پیدا شد» اگر: نام‌ها هم‌پوشانی معنادار داشته باشند یا (در تک‌محصوله) برند یکی باشد."""
     from peyja.extract.catalog import canonical_brand, fold
 
     def _comp(s: Any) -> str:
@@ -152,27 +173,43 @@ def _product_match(g: dict[str, Any], p: dict[str, Any]) -> bool:
 
     raw_name = g.get("name")
     g_names: list[Any] = list(raw_name) if isinstance(raw_name, list) else [raw_name]
-    if g.get("brand") and p.get("brand"):
+    pn_raw = p.get("product_name") or p.get("name_fa") or ""
+    p_toks = _tokens(pn_raw)
+
+    # برند یکسان فقط وقتی کافی است که در حالت چندمحصوله‌ی هم‌برند، مدل/نام هم به چیزِ دیگری نخورد
+    if g.get("brand") and p.get("brand") and not strict_multi:
         gb = _comp(canonical_brand(str(g["brand"])) or g["brand"])
         pb = _comp(canonical_brand(str(p["brand"])) or p["brand"])
         if gb and pb and (gb == pb or gb in pb or pb in gb):
             return True
-    pn_raw = p.get("product_name") or p.get("name_fa") or ""
+
     for one in g_names:
-        gn, pn = _tokens(one), _tokens(pn_raw)
-        if gn and pn and len(gn & pn) / len(gn) >= 0.5:
-            return True
-        # «ضد تعریق» ≈ «ضدتعریق» — مقایسه‌ی فشرده (بدونِ فاصله)
+        gn = _tokens(one)
         gc, pc = _comp(one), _comp(pn_raw)
-        if gc and pc and (gc in pc or pc in gc):
+        if not gn or not p_toks:
+            continue
+        # اگر طلایی نام اختصاصی/مدل دارد (مثل «عطر RUBRA» یا «برس فلکسی»)،
+        # پیش‌بینیِ صرفاً عمومیِ ۱کلمه‌ای («عطر» یا «رژ لب») نباید رایگان قبول شود
+        if strict_multi and len(gn) >= 2 and fold(pn_raw).strip() in _GENERIC_PRODUCT_HEADS:
+            continue
+        if len(gn & p_toks) / len(gn) >= 0.5:
+            return True
+        if gc and pc and (gc in pc or (pc in gc and (not strict_multi or len(pc) >= 4))):
+            return True
+
+    if strict_multi and g.get("brand") and p.get("brand"):
+        # هم‌برند بدون هم‌پوشانی نام فقط وقتی طلایی خودش نام اختصاصی متمایز ندارد
+        gb = _comp(canonical_brand(str(g["brand"])) or g["brand"])
+        pb = _comp(canonical_brand(str(p["brand"])) or p["brand"])
+        if gb and pb and gb == pb and not any(g_names):
             return True
     return False
 
 
 def score_products(items: list[dict[str, Any]], preds: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """نکته‌ی ۱ و ۲: بازیابیِ محصولاتِ چندمحصوله + دقتِ نام/برندِ تک‌محصوله‌ها.
+    """نکته‌ی ۱ و ۲: بازیابیِ ۱-به-۱ محصولاتِ چندمحصوله + دقتِ نام/برندِ تک‌محصوله‌ها.
 
-    product_recall = سهمِ محصولاتِ طلایی که موتور پیدا کرد (گم‌شدن = گناهِ بزرگ).
+    product_recall = سهمِ محصولاتِ طلایی که موتور پیدا کرد (هر پیش‌بینی حداکثر ۱ محصول طلایی را پوشش می‌دهد).
     product_precision = سهمِ تکه‌هایِ پیش‌بینی که واقعاً محصول بودند (تکه‌ی زائد = آفتِ کاتالوگ).
     """
     multi = [s for s in items if s.get("products")]
@@ -181,14 +218,25 @@ def score_products(items: list[dict[str, Any]], preds: dict[str, dict[str, Any]]
     for s in multi:
         p_prods = (preds.get(s["id"]) or {}).get("products") or []
         g_prods = s["products"]
-        for g in g_prods:
+        # اگر همه‌ی محصولات یک برند دارند (مثل کلکسیون Anteros)، تطابق صریحِ نام الزامی است
+        distinct_brands = {
+            str(g.get("brand") or "").strip().lower() for g in g_prods if g.get("brand")
+        }
+        same_brand_pack = len(distinct_brands) <= 1 and len(g_prods) >= 2
+        used_p: set[int] = set()
+        used_g: set[int] = set()
+        for gi, g in enumerate(g_prods):
             total += 1
-            if any(_product_match(g, p) for p in p_prods):
-                found += 1
-        for p in p_prods:
-            pred_total += 1
-            if any(_product_match(g, p) for g in g_prods):
-                matched_pred += 1
+            for pi, p in enumerate(p_prods):
+                if pi in used_p:
+                    continue
+                if _product_match(g, p, strict_multi=same_brand_pack):
+                    found += 1
+                    used_p.add(pi)
+                    used_g.add(gi)
+                    break
+        pred_total += len(p_prods)
+        matched_pred += len(used_p)
 
     named = [s for s in items if s.get("product_name")]
     name_hits = sum(
@@ -229,15 +277,27 @@ def consistency_report(samples: list[dict[str, Any]]) -> dict[str, Any]:
     null_with_term: list[str] = []
     for s in samples:
         sid = str(s.get("id") or "?")
-        text = (
-            (s.get("caption") or "")
-            + " "
-            + " ".join(str(p.get("name") or "") for p in s.get("products") or [])
-        )
+        prods = s.get("products") or []
+        # برای پست‌های چندمحصوله‌ای که هر زیرمحصول دسته‌ی خودش را دارد، هر محصول جدا بررسی می‌شود
+        if prods and (
+            s.get("categories") or len({p.get("category") for p in prods if p.get("category")}) > 1
+        ):
+            for p in prods:
+                pcat = p.get("category")
+                ptext = str(p.get("name") or "")
+                for fam, terms in FAMILY_TERMS.items():
+                    hits = matched_terms(ptext, terms)
+                    if hits and pcat:
+                        fam_cats.setdefault(fam, set()).add(str(pcat))
+                        for h in hits:
+                            term_cats.setdefault(h, set()).add(str(pcat))
+            continue
+
+        text = (s.get("caption") or "") + " " + " ".join(str(p.get("name") or "") for p in prods)
         gold_cats = set(s.get("categories") or [])
         if s.get("category"):
             gold_cats.add(str(s["category"]))
-        for p in s.get("products") or []:
+        for p in prods:
             if p.get("category"):
                 gold_cats.add(str(p["category"]))
         fam_hits = {fam: matched_terms(text, terms) for fam, terms in FAMILY_TERMS.items()}
@@ -355,10 +415,19 @@ def validate_gold(samples: list[dict[str, Any]]) -> list[str]:
         for c in s.get("categories") or []:
             if c not in CATEGORY_VOCAB:
                 issues.append(f"{sid}: دسته‌ی چندگانه‌ی ناشناخته «{c}»")
+        seen_sub: set[tuple[str, str]] = set()
         for p in s.get("products") or []:
             pc = p.get("category")
             if pc is not None and pc not in CATEGORY_VOCAB:
                 issues.append(f"{sid}: دسته‌ی محصولِ چندمحصوله ناشناخته «{pc}»")
+            pn = p.get("name") or p.get("product_name")
+            pn_key = " ".join(str(pn).split()).casefold() if isinstance(pn, str) else str(pn or "")
+            pb_key = str(p.get("brand") or "").strip().casefold()
+            if pn_key:
+                sig = (pn_key, pb_key)
+                if sig in seen_sub:
+                    issues.append(f"{sid}: محصول تکراری در فهرست چندمحصوله «{pn}»")
+                seen_sub.add(sig)
         st = s.get("stock_state")
         if st is not None and st not in STOCK_VOCAB:
             issues.append(f"{sid}: وضعیت موجودی ناشناخته «{st}»")
@@ -451,13 +520,49 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
         syn = " 🧪synthetic" if s.get("synthetic") else ""
         seller = str(s.get("source_username") or s.get("seller") or "")
         seller_badge = f' <span class="seller">@{html.escape(seller)}</span>' if seller else ""
+        mt = s.get("media_type")
+        slide_paths: list[str] = [
+            str(p) for p in (s.get("image_paths") or s.get("keyframes") or []) if p
+        ]
+        if not slide_paths and s.get("image_path"):
+            slide_paths = [str(s["image_path"])]
+        if mt in (2, "video"):
+            media_badge = (
+                f' <span class="mbadge vid">🎬 ویدئو ({len(slide_paths)} فریم)</span>'
+                if len(slide_paths) > 1
+                else ' <span class="mbadge vid">🎬 ویدئو (فقط کاور)</span>'
+            )
+        elif len(slide_paths) > 1 or mt in (8, "carousel"):
+            media_badge = f' <span class="mbadge car">🖼 آلبوم ({len(slide_paths)} اسلاید)</span>'
+        else:
+            media_badge = ""
+
         cap = html.escape(s.get("caption") or "")
-        thumb_uri = _thumb_data_uri(s.get("image_path"))
+        thumbs: list[str] = []
+        for idx_s, sp in enumerate(slide_paths[:12], 1):
+            uri = _thumb_data_uri(sp, max_px=145 if len(slide_paths) > 1 else 180)
+            if uri:
+                lbl = (
+                    f'<span class="snum">{idx_s}/{len(slide_paths)}</span>'
+                    if len(slide_paths) > 1
+                    else ""
+                )
+                thumbs.append(
+                    f'<div class="slide">{lbl}<img class="thumb" src="{uri}" alt="{html.escape(str(s["id"]))}-{idx_s}"></div>'
+                )
         thumb_html = (
-            f'<img class="thumb" src="{thumb_uri}" alt="{html.escape(str(s["id"]))}">'
-            if thumb_uri
+            f'<div class="gallery">{"".join(thumbs)}</div>'
+            if thumbs
             else '<div class="thumb empty">بدون تصویر</div>'
         )
+        prods_list = s.get("products") or []
+        multi_pill = ""
+        if prods_list:
+            names_preview = " · ".join(
+                html.escape(str(p.get("name") or p.get("product_name") or "?"))
+                for p in prods_list[:8]
+            )
+            multi_pill = f'<div class="mprods">📦 {len(prods_list)} محصول: {names_preview}</div>'
         vals: dict[str, str] = {
             "product_name": str(s.get("product_name") or ""),
             "price_toman": str(s.get("price_toman") if s.get("price_toman") is not None else ""),
@@ -499,7 +604,7 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
             f'<div class="row" data-id="{s["id"]}" data-original=\'{html.escape(original)}\'>'
             f'<label class="ok"><input type="checkbox" class="verify"> تأیید</label>'
             f"{thumb_html}"
-            f'<div class="meta"><b>{s["id"]}{syn}</b>{seller_badge}<div class="cap">{cap}</div></div>'
+            f'<div class="meta"><b>{s["id"]}{syn}</b>{seller_badge}{media_badge}{multi_pill}<div class="cap">{cap}</div></div>'
             f'<div class="fields">{fields}</div></div>'
         )
     body = "\n".join(rows)
@@ -511,8 +616,14 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
  h1{font-size:1.2rem} .bar{position:sticky;top:0;background:#111827;padding:.6rem 0;z-index:5}
  .row{display:flex;gap:.8rem;align-items:flex-start;background:#1f2937;border-radius:.6rem;padding:.7rem;margin:.5rem 0}
  .ok{display:flex;align-items:center;gap:.35rem;white-space:nowrap;padding-top:.3rem}
+ .gallery{display:flex;gap:.35rem;max-width:21rem;overflow-x:auto;flex-shrink:0;padding-bottom:.25rem}
+ .slide{position:relative;flex-shrink:0}
+ .snum{position:absolute;top:2px;right:2px;background:rgba(17,24,39,.82);color:#f9fafb;font-size:.65rem;padding:0 .3rem;border-radius:.25rem}
  .thumb{width:92px;height:92px;object-fit:cover;border-radius:.5rem;border:1px solid #374151;flex-shrink:0;background:#0b1220}
  .thumb.empty{display:flex;align-items:center;justify-content:center;font-size:.7rem;color:#6b7280}
+ .mbadge{font-size:.7rem;border-radius:.3rem;padding:.1rem .4rem;margin-right:.35rem}
+ .mbadge.car{background:#1e40af;color:#dbeafe} .mbadge.vid{background:#6d28d9;color:#ede9fe}
+ .mprods{font-size:.75rem;color:#fcd34d;margin-top:.2rem}
  .seller{font-size:.75rem;color:#93c5fd;margin-right:.4rem;direction:ltr;display:inline-block}
  .meta{flex:1;min-width:0} .cap{white-space:pre-wrap;font-size:.82rem;color:#9ca3af;max-height:7.5rem;overflow:auto;margin-top:.2rem}
  .fields{display:flex;flex-wrap:wrap;gap:.35rem;max-width:34rem}

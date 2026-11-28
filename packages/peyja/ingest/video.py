@@ -1,0 +1,225 @@
+"""پردازشگرِ ویدیو/ریلز — استخراج فریم‌های کلیدی + صوت + رونوشت گفتار فارسی (ASR).
+
+بیش از ۵۰٪ پست‌های واقعی فروشگاه‌های اینستاگرامی ویدیو/ریلز (`media_type=2`) هستند؛
+تکیه‌ی صرف به کاور اول یعنی از دست‌دادن محصولاتِ وسط ویدیو و قیمت‌های گفتاری.
+این ماژول روی سرورهای بدون `ffmpeg` (مثل cPanel اشتراکی) بدون خطا gracefully
+کوتاه می‌آید و روی سرورِ پردازش (محلی/GPU) فریم‌ها و رونوشت را استخراج می‌کند.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+
+def has_ffmpeg() -> bool:
+    """بررسی در دسترس‌بودن ffmpeg و ffprobe روی سیستم."""
+    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+
+def probe_video(video_path: Path) -> dict[str, Any]:
+    """خواندن مدت‌زمان، ابعاد و وجود کانال صوتی با ffprobe."""
+    if not video_path.is_file() or not shutil.which("ffprobe"):
+        return {"duration_sec": None, "has_audio": False, "width": None, "height": None}
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return {"duration_sec": None, "has_audio": False, "width": None, "height": None}
+        info = json.loads(proc.stdout)
+    except Exception:
+        return {"duration_sec": None, "has_audio": False, "width": None, "height": None}
+
+    dur: float | None = None
+    try:
+        raw_dur = (info.get("format") or {}).get("duration")
+        if raw_dur is not None:
+            dur = float(raw_dur)
+    except (TypeError, ValueError):
+        dur = None
+
+    has_audio = False
+    width: int | None = None
+    height: int | None = None
+    for st in info.get("streams") or []:
+        if st.get("codec_type") == "audio":
+            has_audio = True
+        elif st.get("codec_type") == "video" and width is None:
+            width = st.get("width")
+            height = st.get("height")
+    return {"duration_sec": dur, "has_audio": has_audio, "width": width, "height": height}
+
+
+def extract_video_keyframes(
+    video_path: Path,
+    out_dir: Path,
+    *,
+    max_frames: int = 6,
+    max_edge_px: int = 1024,
+) -> list[Path]:
+    """استخراج فریم‌های کلیدی توزیع‌شده در طول ویدیو با حذف تکراری‌های بایتی."""
+    if not has_ffmpeg() or not video_path.is_file() or max_frames <= 0:
+        return []
+    meta = probe_video(video_path)
+    dur = meta.get("duration_sec") or 10.0
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = video_path.stem
+
+    # نقاط نمونه‌برداری ۱۰٪ تا ۹۰٪ تا فریم معرفی اولیه، محصولات میانی و قیمت پایانی شکار شوند
+    if max_frames == 1 or dur <= 1.0:
+        stamps = [max(0.1, dur * 0.25)]
+    else:
+        stamps = [round(dur * (0.08 + 0.84 * i / (max_frames - 1)), 2) for i in range(max_frames)]
+
+    frames: list[Path] = []
+    seen_sha: set[str] = set()
+    scale_filter = (
+        f"scale='if(gte(iw,ih),min({max_edge_px},iw),-2)':'if(lt(iw,ih),min({max_edge_px},ih),-2)'"
+    )
+    for idx, ts in enumerate(stamps, 1):
+        out_frame = out_dir / f"{stem}_kf{idx:02d}.jpg"
+        try:
+            proc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-ss",
+                    str(ts),
+                    "-i",
+                    str(video_path),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    scale_filter,
+                    "-q:v",
+                    "3",
+                    str(out_frame),
+                ],
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            if proc.returncode != 0 or not out_frame.is_file() or out_frame.stat().st_size == 0:
+                continue
+            sha = hashlib.sha256(out_frame.read_bytes()).hexdigest()
+            if sha in seen_sha:
+                out_frame.unlink(missing_ok=True)
+                continue
+            seen_sha.add(sha)
+            frames.append(out_frame)
+        except Exception:
+            continue
+    return frames
+
+
+def extract_video_audio(video_path: Path, out_path: Path) -> Path | None:
+    """استخراج صدای ۱۶کیلوهرتز مونو از ویدیو برای ASR فارسی (در صورت وجود کانال صدا)."""
+    if not has_ffmpeg() or not video_path.is_file():
+        return None
+    if not probe_video(video_path).get("has_audio"):
+        return None
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video_path),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "wav",
+                str(out_path),
+            ],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 100:
+            return out_path
+    except Exception:
+        return None
+    return None
+
+
+async def transcribe_video_audio(
+    audio_path: Path,
+    *,
+    base_url: str,
+    api_key: str = "",
+    model: str = "whisper-1",
+    language: str = "fa",
+    client: httpx.AsyncClient | None = None,
+) -> str | None:
+    """رونویسی گفتار فارسی از روی فایل صوتی از مسیر OpenAI-compatible `/audio/transcriptions`."""
+    if not audio_path.is_file() or not base_url:
+        return None
+    url = base_url.rstrip("/") + "/audio/transcriptions"
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    own = client is None
+    c = client or httpx.AsyncClient(timeout=90.0)
+    try:
+        files = {"file": (audio_path.name, audio_path.read_bytes(), "audio/wav")}
+        data = {"model": model, "language": language}
+        resp = await c.post(url, data=data, files=files, headers=headers)
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+        txt = str(payload.get("text") or "").strip()
+        return txt or None
+    except Exception:
+        return None
+    finally:
+        if own:
+            await c.aclose()
+
+
+async def process_video_item(
+    video_path: Path,
+    work_dir: Path,
+    *,
+    max_frames: int = 6,
+    asr_base_url: str = "",
+    asr_api_key: str = "",
+    asr_model: str = "whisper-1",
+) -> dict[str, Any]:
+    """استخراج یکپارچه‌ی فریم‌ها + صدا + رونوشت برای یک فایل ویدیوی دانلودشده."""
+    meta = probe_video(video_path)
+    keyframes = extract_video_keyframes(video_path, work_dir / "frames", max_frames=max_frames)
+    audio_path = extract_video_audio(video_path, work_dir / "audio" / f"{video_path.stem}.wav")
+    transcript: str | None = None
+    if audio_path and asr_base_url:
+        transcript = await transcribe_video_audio(
+            audio_path, base_url=asr_base_url, api_key=asr_api_key, model=asr_model
+        )
+    return {
+        "duration_sec": meta.get("duration_sec"),
+        "has_audio": bool(meta.get("has_audio")),
+        "keyframes": [str(p) for p in keyframes],
+        "audio_path": str(audio_path) if audio_path else None,
+        "transcript": transcript,
+    }

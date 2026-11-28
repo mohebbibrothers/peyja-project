@@ -81,6 +81,21 @@ BRANDS: list[str] = [
     "گریفین",
     "کارنلی",
     "میرادور",
+    "گرفلور",
+    "دکتر مل اسکین",
+    "رژ مل",
+    "کاتینکا",
+    "آنتروس",
+    "ورساچه",
+    "انی لیدی",
+    "آدرا",
+    "پیپا",
+    "بایومارین",
+    "بیومارین",
+    "اسکین کد",
+    "اجمل",
+    "ژک ساف",
+    "سوبیوتی",
     "pantene",
     "topface",
     "flormar",
@@ -88,6 +103,15 @@ BRANDS: list[str] = [
     "lancome",
     "bonachy",
     "griffin",
+    "sardel paris",
+    "sardel",
+    "catinka",
+    "anteros",
+    "versace",
+    "anylady",
+    "adra",
+    "pippa",
+    "pippa london",
 ]
 
 # نگاشت هم‌ارزِ دوخطی (لاتین/املایی → نام فارسیِ کاتالوگ) — هم برای یکتاسازی کاتالوگ، هم ارزیابی
@@ -137,6 +161,16 @@ BRAND_ALIASES: dict[str, str] = {
     "mac": "مک",
     "nars": "نارس",
     "fenty beauty": "فنتی بیوتی",
+    "sardel paris": "Sardel Paris",
+    "sardel": "Sardel Paris",
+    "catinka": "کاتینکا",
+    "anteros": "آنتروس",
+    "versace": "ورساچه",
+    "anylady": "انی لیدی",
+    "adra": "آدرا",
+    "pippa": "پیپا",
+    "pippa london": "پیپا",
+    "بایومارین": "بیومارین",
 }
 
 
@@ -197,7 +231,7 @@ def find_latin_series(text: str | None) -> str | None:
         words = phrase.lower().split()
         if all(w in _GENERIC_LATIN_TOKENS or re.match(r"^spf\d+$", w) for w in words):
             continue
-        if canonical_brand(phrase) != phrase:
+        if find_brand(phrase) is not None or canonical_brand(phrase) != phrase:
             continue
         return phrase
     return None
@@ -238,11 +272,22 @@ PRODUCT_TERMS: list[str] = [
     "ویتامین سی",
     "امپول کلاژن",
     "امپول",
+    "سرم هیالورونات",
     "سرم صورت",
     "سرم ضد ریزش",
     "سرم مو",
+    "سرم",
     "کرم مو",
+    "موس مو",
+    "برس باونس کرل",
+    "برس فلکسی",
+    "برس تضمینی",
+    "برس گره بازکن",
+    "برس گره باز کن",
     "برس مو",
+    "اتو مسافرتی",
+    "اتو مو",
+    "اتومو",
     "نرم کننده",
     "ماسک مو",
     "روغن مو",
@@ -259,6 +304,8 @@ PRODUCT_TERMS: list[str] = [
     "رژ گونه",
     "رژلب کرمی",
     "رژ لب کرمی",
+    "رژ لب جامد",
+    "رژ لب مایع",
     "رژ مایع",
     "رژمایع",
     "رژ لب",
@@ -268,6 +315,8 @@ PRODUCT_TERMS: list[str] = [
     "مداد لب",
     "پودر فیکس",
     "بالم پودری",
+    "برق لب پاپیونی",
+    "برق لب",
     "لیپ گلاس",
     "لیپگلاس",
     "لیپ گلس",
@@ -346,6 +395,7 @@ TERM_CATEGORY: dict[str, str] = {
     "امپول": "skincare",
     "سرم صورت": "skincare",
     "سرم ضد ریزش": "skincare",
+    "سرم هیالورونات": "skincare",
     "سرم": "skincare",
     "کرم پودر": "makeup",
     "بی بی کرم": "makeup",
@@ -356,6 +406,8 @@ TERM_CATEGORY: dict[str, str] = {
     "رژ گونه": "makeup",
     "رژلب کرمی": "makeup",
     "رژ لب کرمی": "makeup",
+    "رژ لب جامد": "makeup",
+    "رژ لب مایع": "makeup",
     "رژ مایع": "makeup",
     "رژمایع": "makeup",
     "رژ لب": "makeup",
@@ -365,6 +417,8 @@ TERM_CATEGORY: dict[str, str] = {
     "مداد لب": "makeup",
     "پودر فیکس": "makeup",
     "بالم پودری": "makeup",
+    "برق لب پاپیونی": "makeup",
+    "برق لب": "makeup",
     "لیپ گلس": "makeup",
     "لیپگلس": "makeup",
     "لیپ گلاس": "makeup",
@@ -409,7 +463,16 @@ TERM_CATEGORY: dict[str, str] = {
     "روغن مو": "haircare",
     "سرم مو": "haircare",
     "کرم مو": "haircare",
+    "موس مو": "haircare",
+    "برس باونس کرل": "haircare",
+    "برس فلکسی": "haircare",
+    "برس تضمینی": "haircare",
+    "برس گره بازکن": "haircare",
+    "برس گره باز کن": "haircare",
     "برس مو": "haircare",
+    "اتو مسافرتی": "haircare",
+    "اتو مو": "haircare",
+    "اتومو": "haircare",
     "حالت دهنده": "haircare",
     "ادوپرفیوم": "perfume",
     "ادکلن": "perfume",
@@ -448,6 +511,7 @@ CATEGORY_WORDS = {
     "پرایمر",
     "امپول",
     "نرم کننده",
+    "برس",
     *BENEFIT_TERMS,
 }
 
@@ -467,6 +531,11 @@ _TRANS.update(
         ord("ؤ"): "و",
         ord("ئ"): "ی",
         ord("ـ"): "",
+        ord("é"): "e",
+        ord("è"): "e",
+        ord("ê"): "e",
+        ord("ô"): "o",
+        ord("ç"): "c",
     }
 )
 _TRANS.update({0x06F0 + i: chr(0x30 + i) for i in range(10)})  # ۰-۹ → 0-9
@@ -478,7 +547,7 @@ _CACHE: dict[str, list[tuple[re.Pattern[str], str]]] = {}
 
 def fold(text: str) -> str:
     """نرمال‌سازیِ موقعیت‌محور (start/end را با متنِ اصلی یکی نگه می‌دارد)."""
-    return text.translate(_TRANS).lower()
+    return text.lower().translate(_TRANS)
 
 
 def _compress(text: str) -> str:
@@ -534,6 +603,16 @@ _BRAND_RETURN_ALIAS: dict[str, str] = {
     "lancome": "لانکوم",
     "bonachy": "بوناچی",
     "griffin": "گریفین",
+    "sardel paris": "Sardel Paris",
+    "sardel": "Sardel Paris",
+    "catinka": "کاتینکا",
+    "anteros": "آنتروس",
+    "versace": "ورساچه",
+    "anylady": "انی لیدی",
+    "adra": "آدرا",
+    "pippa": "پیپا",
+    "pippa london": "پیپا",
+    "بایومارین": "بیومارین",
 }
 
 

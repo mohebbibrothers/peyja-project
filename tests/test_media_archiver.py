@@ -65,13 +65,36 @@ def test_archive_and_dedupe(tmp_path):
 
 
 def test_media_urls_from_raw_carousel():
+    # کاروسل: بالاترین رزولوشن از تک‌تک اسلایدها (بدون تکرار رزولوشن‌های کوچک‌ترِ کاور)
     raw = {
         "image_versions2": {
-            "candidates": [{"url": "https://cdn/x1.jpg"}, {"url": "https://cdn/x0.jpg"}]
+            "candidates": [
+                {"url": "https://cdn/x_small.jpg", "width": 320, "height": 320},
+                {"url": "https://cdn/x_big.jpg", "width": 1080, "height": 1080},
+            ]
         },
         "carousel_media": [
-            {"image_versions2": {"candidates": [{"url": "https://cdn/c1.jpg"}]}},
+            {
+                "image_versions2": {
+                    "candidates": [
+                        {"url": "https://cdn/c1_small.jpg", "width": 480, "height": 480},
+                        {"url": "https://cdn/c1_big.jpg", "width": 1080, "height": 1080},
+                    ]
+                }
+            },
+            {"image_versions2": {"candidates": [{"url": "https://cdn/c2.jpg"}]}},
         ],
     }
     urls = media_urls_from_raw(raw)
-    assert urls == ["https://cdn/x1.jpg", "https://cdn/x0.jpg", "https://cdn/c1.jpg"]
+    assert urls == ["https://cdn/c1_big.jpg", "https://cdn/c2.jpg"]
+
+    # تک‌پستِ غیرکاروسلی: فقط بالاترین کیفیتِ image_versions2 انتخاب می‌شود
+    single_raw = {
+        "image_versions2": {
+            "candidates": [
+                {"url": "https://cdn/s_small.jpg", "width": 320, "height": 320},
+                {"url": "https://cdn/s_big.jpg", "width": 1080, "height": 1080},
+            ]
+        }
+    }
+    assert media_urls_from_raw(single_raw) == ["https://cdn/s_big.jpg"]

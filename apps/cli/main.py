@@ -678,6 +678,14 @@ async def _doctor(vlm_only: bool = False, base_url: str = "", model: str = "") -
     except Exception as e:
         checks.append(("ساعت سرور", False, f"عدم امکان سنجش: {str(e) or type(e).__name__}"))
 
+    checks.append(
+        (
+            "تنظیمات پاسخ خودکار",
+            bool(settings.catalog_auto_reply or settings.auto_reply_text),
+            f"catalog_auto_reply={settings.catalog_auto_reply} · AUTO_REPLY_TEXT={'set' if settings.auto_reply_text else 'خالی'}",
+        )
+    )
+
     width = max(len(c[0]) for c in checks)
     for name, ok, detail in checks:
         mark = "✅" if ok else "❌"
@@ -801,7 +809,7 @@ async def _events(limit: int) -> None:
     from sqlalchemy import select
 
     from peyja.db import ensure_schema, get_session_factory
-    from peyja.models import Conversation, Message, WebhookEvent
+    from peyja.models import ActionLog, Conversation, Message, WebhookEvent
 
     await ensure_schema()
     factory = get_session_factory()
@@ -810,6 +818,15 @@ async def _events(limit: int) -> None:
             (
                 await session.execute(
                     select(WebhookEvent).order_by(WebhookEvent.received_at.desc()).limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        acts = (
+            (
+                await session.execute(
+                    select(ActionLog).order_by(ActionLog.created_at.desc()).limit(limit)
                 )
             )
             .scalars()
@@ -842,6 +859,15 @@ async def _events(limit: int) -> None:
         )
     if not evs:
         typer.echo("  (هیچ رویدادی ثبت نشده — یعنی وب‌هوکی نرسیده)")
+    typer.echo(f"— آخرین {len(acts)} اکشن خروجی (action_logs) —")
+    for a in acts:
+        err = f"  err={a.error[:90]}" if a.error else ""
+        typer.echo(
+            f"  {a.created_at}  [{a.status:<7}] {a.channel:<13} rule={a.rule_id}  "
+            f"user={a.target_user_id or '-'}  media={a.target_media_id or '-'}{err}"
+        )
+    if not acts:
+        typer.echo("  (هنوز اکشن خروجی یا skip ثبت نشده)")
     typer.echo(f"— آخرین {len(convs)} مکالمه —")
     for c in convs:
         typer.echo(
@@ -850,6 +876,41 @@ async def _events(limit: int) -> None:
     typer.echo(f"— آخرین {len(msgs)} پیام —")
     for m in msgs:
         typer.echo(f"  [{m.direction}] {m.sent_at}  mid={m.mid}  «{(m.text or '')[:60]}»")
+
+
+@app.command()
+def actions(limit: int = typer.Option(15, "--limit", "-n", help="تعداد ردیف‌ها")) -> None:
+    """نمایش تاریخچه‌ی اکشن‌های خروجی (`action_logs`: sent / failed / skipped)."""
+    asyncio.run(_actions(limit))
+
+
+async def _actions(limit: int) -> None:
+    from sqlalchemy import select
+
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.models import ActionLog
+
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(ActionLog).order_by(ActionLog.created_at.desc()).limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    if not rows:
+        typer.echo("هنوز هیچ اکشنی در جدول action_logs ثبت نشده است.")
+        return
+    for r in rows:
+        typer.echo(
+            f"#{r.id} [{r.status}] {r.channel} rule={r.rule_id} user={r.target_user_id or '-'} "
+            f"media={r.target_media_id or '-'} @ {r.created_at} | msg={(r.message_preview or '')[:50]!r}"
+            + (f" | err={r.error}" if r.error else "")
+        )
 
 
 @app.command("send-message")

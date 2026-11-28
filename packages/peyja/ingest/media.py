@@ -100,16 +100,71 @@ class MediaArchiver:
         return mf
 
 
+def _best_candidate_url(candidates: list[dict[str, Any]]) -> str | None:
+    """انتخاب بالاترین کیفیت تصویر از candidates (بدون تکرار ۶ رزولوشن از یک اسلاید)."""
+    best_url: str | None = None
+    best_area = -1
+    for c in candidates:
+        u = c.get("url")
+        if not isinstance(u, str) or not u.startswith("http"):
+            continue
+        area = int(c.get("width") or 0) * int(c.get("height") or 0)
+        if area > best_area or best_url is None:
+            best_area = area
+            best_url = u
+    return best_url
+
+
 def media_urls_from_raw(raw: dict[str, Any]) -> list[str]:
-    """استخراج URLها از payload خام اینستاگرام (با کیفیت اولویت‌دار)."""
+    """استخراج یک URL باکیفیت برای هر اسلاید (کاور + همه‌ی اسلایدهای کاروسل، بدون تکرار)."""
     urls: list[str] = []
     item = raw
-    iv2 = (item.get("image_versions2") or {}).get("candidates") or []
-    urls += [c["url"] for c in iv2 if c.get("url")]
-    urls += [v["url"] for v in (item.get("video_versions") or []) if v.get("url")]
-    if item.get("media_url"):
+    carousel = item.get("carousel_media") or []
+    if carousel:
+        # برای کاروسل، تک‌تک اسلایدها (اسلاید ۱..N) با بهترین رزولوشن استخراج می‌شوند
+        for sub in carousel:
+            u = _best_candidate_url((sub.get("image_versions2") or {}).get("candidates") or [])
+            if not u and isinstance(sub.get("display_url"), str):
+                u = sub["display_url"]
+            if not u and isinstance(sub.get("image_url"), str):
+                u = sub["image_url"]
+            if u:
+                urls.append(u)
+    if not urls:
+        u = _best_candidate_url((item.get("image_versions2") or {}).get("candidates") or [])
+        if u:
+            urls.append(u)
+    if isinstance(item.get("media_url"), str) and item["media_url"].startswith("http"):
         urls.append(item["media_url"])
-    for sub in item.get("carousel_media") or []:
-        iv2s = (sub.get("image_versions2") or {}).get("candidates") or []
-        urls += [c["url"] for c in iv2s if c.get("url")]
+    for edge in (item.get("edge_sidecar_to_children") or {}).get("edges") or []:
+        child = (edge or {}).get("node") or {}
+        if isinstance(child.get("display_url"), str) and child["display_url"].startswith("http"):
+            urls.append(child["display_url"])
+    return list(dict.fromkeys(urls))
+
+
+def video_urls_from_raw(raw: dict[str, Any]) -> list[str]:
+    """استخراج URL ویدیوهای ریلز/پست یا اسلایدهای ویدیویی کاروسل."""
+    urls: list[str] = []
+    for v in raw.get("video_versions") or []:
+        if isinstance(v, dict) and isinstance(v.get("url"), str) and v["url"].startswith("http"):
+            urls.append(v["url"])
+            break
+    if isinstance(raw.get("video_url"), str) and raw["video_url"].startswith("http"):
+        urls.append(raw["video_url"])
+    for sub in raw.get("carousel_media") or []:
+        for v in sub.get("video_versions") or []:
+            if (
+                isinstance(v, dict)
+                and isinstance(v.get("url"), str)
+                and v["url"].startswith("http")
+            ):
+                urls.append(v["url"])
+                break
+        if isinstance(sub.get("video_url"), str) and sub["video_url"].startswith("http"):
+            urls.append(sub["video_url"])
+    for edge in (raw.get("edge_sidecar_to_children") or {}).get("edges") or []:
+        child = (edge or {}).get("node") or {}
+        if isinstance(child.get("video_url"), str) and child["video_url"].startswith("http"):
+            urls.append(child["video_url"])
     return list(dict.fromkeys(urls))

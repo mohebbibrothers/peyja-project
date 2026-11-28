@@ -257,3 +257,22 @@ class Message(Base):
     sent_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
+
+
+class ActionLog(Base):
+    """گزارشِ ممیزیِ اکشن‌های خروجی (پاسخ دایرکت / private_reply کامنت / ردشده با دلیل)."""
+
+    __tablename__ = "action_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[str | None] = mapped_column(String(96), index=True)
+    rule_id: Mapped[str] = mapped_column(String(64), default="auto_reply")
+    channel: Mapped[str] = mapped_column(String(24), default="dm")  # dm|private_reply
+    account_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    target_user_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    target_media_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    comment_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    message_preview: Mapped[str | None] = mapped_column(String(240))
+    status: Mapped[str] = mapped_column(String(24), index=True)  # sent|failed|skipped
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

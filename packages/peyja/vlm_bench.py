@@ -127,35 +127,82 @@ def _to_pred(sample_id: str, r: SafeProductExtraction) -> dict[str, Any]:
     }
 
 
-def _sample_image_paths(sample: dict[str, Any]) -> list[Path]:
-    raw = sample.get("image_path") or sample.get("image_paths") or []
-    items = [raw] if isinstance(raw, (str, Path)) else list(raw)
+def _sample_image_paths(sample: dict[str, Any], *, max_images: int = 8) -> list[Path]:
+    """جمع‌آوری همه‌ی اسلایدهای کاروسل، فریم‌های کلیدی ویدیو و تصویر کاور بدون تکرار."""
+    raw_list: list[Any] = []
+    for key in ("image_paths", "keyframes", "image_path"):
+        val = sample.get(key)
+        if not val:
+            continue
+        if isinstance(val, (str, Path)):
+            raw_list.append(val)
+        else:
+            raw_list.extend(val)
     out: list[Path] = []
-    for item in items:
+    seen: set[Path] = set()
+    for item in raw_list:
         p = Path(item)
+        if p in seen:
+            continue
         if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"} and p.is_file():
             try:
-                if p.stat().st_size <= 4 * 1024 * 1024:
+                if p.stat().st_size <= 8 * 1024 * 1024:
+                    seen.add(p)
                     out.append(p)
             except OSError:
                 continue
-        if len(out) >= 2:
-            break
-    return out
+    if len(out) <= max_images:
+        return out
+    if max_images <= 1:
+        return out[:max_images]
+    # نمونه‌برداری متوازن از ابتدا تا انتها تا اسلایدهای پایانی آلبوم‌های بزرگ (مثل ۱۲ اسلایده) از دست نروند
+    idxs = sorted({round(i * (len(out) - 1) / (max_images - 1)) for i in range(max_images)})
+    return [out[i] for i in idxs]
+
+
+def _encode_image_for_vlm(img: Path, max_edge_px: int = 1024) -> tuple[str, str]:
+    """فشرده‌سازی هوشمند تصویر تا ۱۰۲۴px تا کاروسل‌های چنداسلایده و فریم‌های ویدیو سبک بمانند."""
+    import io
+
+    try:
+        from PIL import Image
+
+        with Image.open(img) as im:
+            rgb = im.convert("RGB")
+            if max(rgb.size) > max_edge_px:
+                rgb.thumbnail((max_edge_px, max_edge_px))
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=82, optimize=True)
+        return "jpeg", base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        ext = img.suffix.lstrip(".").lower() or "jpg"
+        mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "webp": "webp"}.get(ext, "jpeg")
+        return mime, base64.b64encode(img.read_bytes()).decode()
 
 
 async def vlm_extract_detailed(
-    provider: Any, caption: str, *, image_paths: list[Path] | None = None
+    provider: Any,
+    caption: str,
+    *,
+    image_paths: list[Path] | None = None,
+    video_transcript: str | None = None,
 ) -> VlmOutcome:
-    """استخراج یک کپشن (+ تصویر در دسترس) با ثبتِ دقیق وضعیت، زمان، توکن و دلیل شکست."""
-    user_prompt = f"اسکیمای JSON:\n{_SCHEMA_JSON}\n\nکپشن:\n{caption or '(بدون کپشن)'}"
+    """استخراج یک کپشن (+ همه‌ی اسلایدها/فریم‌های کلیدی + رونوشت ویدیو) با ثبت دقیق وضعیت و تله‌متری."""
+    transcript_block = f"\n\nرونوشت گفتار ویدیو:\n{video_transcript}" if video_transcript else ""
+    slide_note = (
+        f"\n(تعداد تصاویر پیوست‌شده — کاور/اسلایدهای کاروسل/فریم‌های ویدیو: {len(image_paths)})"
+        if image_paths
+        else ""
+    )
+    user_prompt = (
+        f"اسکیمای JSON:\n{_SCHEMA_JSON}{slide_note}\n\n"
+        f"کپشن:\n{caption or '(بدون کپشن)'}{transcript_block}"
+    )
     user_content: str | list[dict[str, Any]] = user_prompt
     if image_paths:
         parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
         for img in image_paths:
-            ext = img.suffix.lstrip(".").lower() or "jpg"
-            mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "webp": "webp"}.get(ext, "jpeg")
-            b64 = base64.b64encode(img.read_bytes()).decode()
+            mime, b64 = _encode_image_for_vlm(img)
             parts.append(
                 {"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64}"}}
             )
@@ -383,6 +430,7 @@ async def run_vlm_benchmark(
                 provider,
                 sample.get("caption") or "",
                 image_paths=_sample_image_paths(sample),
+                video_transcript=sample.get("video_transcript"),
             )
         if outcome.status == "failed" or outcome.extraction is None:
             entry: dict[str, Any] = {

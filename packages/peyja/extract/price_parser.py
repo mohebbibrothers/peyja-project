@@ -33,8 +33,20 @@ _GIVEAWAY_BEFORE_RE = re.compile(
     r"(?:جایزه|قرعه\s*کشی|گیفت\s*کارت|کارت\s*هدیه|بن\s*(?:تخفیف|خرید))[^0-9]{0,36}$",
     re.IGNORECASE,
 )
+_BASKET_THRESHOLD_BEFORE_RE = re.compile(
+    r"(?:با\s*خرید|حداقل\s*خرید|خرید\s*(?:بالای|بیش\s*از))\s*$",
+    re.IGNORECASE,
+)
+_PROMO_DISCOUNT_AFTER_RE = re.compile(
+    r"^\s*(?:تومان|تومن|میلیون|هزار|ت)?\s*(?:تخفیف(?:\s*(?:بگیر|ویژه|اسنپ|ترب))?|هدیه|بن|اعتبار|جایزه|کارت)",
+    re.IGNORECASE,
+)
 _NON_PRICE_PREFIX_RE = re.compile(
-    r"(?:حجم|وزن|سایز|شماره|تعداد|ساعت|spf|مدل|رنگ|سال|قسط|هر\s*قسط|حدود)\s*$",
+    r"(?:حجم|وزن|سایز|شماره(?:\s*(?:های|ها|ی))?|شید(?:\s*(?:های|ها|ی))?|تعداد|ساعت|spf|مدل|رنگ(?:\s*(?:های|ها|ی))?|سال|قسط|هر\s*قسط|حدود|ماتیکی)\s*[:\-]?\s*$",
+    re.IGNORECASE,
+)
+_SHADE_LIST_BEFORE_RE = re.compile(
+    r"(?:شماره\s*(?:های|ها|ی)?|شید\s*(?:های|ها|ی)?|رنگ\s*(?:های|ها|ی)?)\s*[:\-]?\s*(?:\d{1,3}\s*[-–،,/]\s*)+$",
     re.IGNORECASE,
 )
 
@@ -42,11 +54,11 @@ _NON_PRICE_PREFIX_RE = re.compile(
 def _is_non_price_span(
     t: str, start: int, end: int, raw: str, *, has_unit: bool, num_val: int | None = None
 ) -> bool:
-    """تشخیص اعداد غیرقیمتی: تلفن/واتساپ، کد تخفیف، سال، حجم/وزن (۴.۱ گرم / ۱۰۰ میل)، قسط، جایزه، شماره رنگ."""
+    """تشخیص اعداد غیرقیمتی: تلفن/واتساپ، کد تخفیف، سال، حجم/وزن (۴.۱ گرم / ۱۰۰ میل)، قسط، جایزه، شماره رنگ، حداقل خرید."""
     before_1 = t[start - 1] if start > 0 else " "
     before_48 = t[max(0, start - 48) : start]
     before_32 = t[max(0, start - 32) : start]
-    after = t[end : min(len(t), end + 24)]
+    after = t[end : min(len(t), end + 32)]
 
     # شماره‌های تماس و واتساپ (+971..., 09..., 021...)
     if before_1 == "+" or (raw.startswith(("09", "021")) and len(raw) >= 8):
@@ -55,6 +67,12 @@ def _is_non_price_span(
     if not has_unit and len(digits_only) >= 10 and not digits_only.endswith("000"):
         return True
     if _CONTACT_OR_CODE_BEFORE_RE.search(before_32) and not has_unit:
+        return True
+
+    # حداقل سبد خرید و مبلغ بن/تخفیف تبلیغاتی («با خرید ۱.۲۰۰.۰۰۰ تومان ۳۰۰.۰۰۰ تومان تخفیف بگیر»)
+    if _BASKET_THRESHOLD_BEFORE_RE.search(before_32):
+        return True
+    if _PROMO_DISCOUNT_AFTER_RE.match(after) and not re.search(r"قیمت\s*(?:[:=])?\s*$", before_32):
         return True
 
     # جایزه / گیفت‌کارت / قرعه‌کشی («جایزه: گیفت کارت ۱ میلیون تومانی»)
@@ -71,9 +89,11 @@ def _is_non_price_span(
     if not has_unit and _SPEC_UNIT_AFTER_RE.match(after):
         return True
 
-    # پیشوند مشخصه‌ی محصول («حجم ۴.۱»، «مدل ۱۴۷»، «رنگ 212»، «سال 2025»)
-    before_18 = t[max(0, start - 18) : start]
-    if _NON_PRICE_PREFIX_RE.search(before_18) and not has_unit:
+    # پیشوند مشخصه‌ی محصول («حجم ۴.۱»، «مدل ۱۴۷»، «شماره های ۳۱۰-۳۰۱-۳۱۶»، «ماتیکی ۲۱۵»)
+    before_24 = t[max(0, start - 24) : start]
+    if (
+        _NON_PRICE_PREFIX_RE.search(before_24) or _SHADE_LIST_BEFORE_RE.search(before_48)
+    ) and not has_unit:
         return True
 
     # سال‌های رایج میلادی/شمسی بدون واحد قیمتی («سال 2025»، «2026»)
@@ -85,6 +105,7 @@ def _is_non_price_span(
         return True
 
     # شماره‌های مدل داخل پرانتز یا بین نام محصول و برند («کرم ۳۴۵ دکتر التیا»، «دفاعی ۱۴۷ دکتر التیا»)
+    before_18 = t[max(0, start - 18) : start]
     if not has_unit and (
         (
             re.search(r"\([^)]*$", before_32)
@@ -158,6 +179,9 @@ def normalize(text: str) -> str:
     t = t.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
     t = re.sub(r"[،٬]", "", t)  # جداکننده‌ی هزارگان فارسی
     t = re.sub(r"(?<=\d),(?=\d{3})", "", t)  # جداکننده‌ی هزارگانِ لاتین: «380,000» ← «380000»
+    # جداکننده‌ی هزارگان نقطه‌ای چندبخشی («۱.۰۹۲.۰۰۰» ← «1092000») و ۳رقمی+«.000» («300.000» ← «300000»)
+    t = re.sub(r"\b\d{1,3}(?:\.\d{3}){2,}\b", lambda m: m.group(0).replace(".", ""), t)
+    t = re.sub(r"(?<!\d)(\d{3})\.(000)(?!\d)", r"\1\2", t)
     t = re.sub(r"\s+", " ", t).strip()
     return t
 
@@ -351,8 +375,30 @@ def parse_price_fa(text: str) -> PriceParseResult:
             kind, note = "old", "قیمت قبل/قدیم (بافتِ صریح)"
         candidates.append(PriceCandidate(val, m.group(0), kind, 0.9, [note]))
 
-    # اعداد برهنه (بدون واحد) — فقط وقتی هنوز کاندیدایی نداریم یا عدد بزرگ است
+    # قیمت با برچسب صریح («قیمت محصول: 53»، «قیمت محصول: ۶۹»، «قیمت: 125» بدون واحد «تومان»)
     covered = {c.raw_text for c in candidates}
+    for m in re.finditer(
+        r"(?:قیمت(?:\s*(?:محصول|فروش|تخفیفی|نهایی|قطعی|هر\s*عدد))?|بها)\s*[:=]\s*"
+        r"(?P<num>\d{2,12})(?![\d/.,%]|\s*(?:mil|ml|gr|g|cc|kg|گرم|میل|میلی|لیتر|تایی|عددی|درصد|ساعته|ساعت|روزه)\b)",
+        t,
+    ):
+        if _overlaps(m, discount_spans):
+            continue
+        raw = m.group("num")
+        if any(raw in c for c in covered):
+            continue
+        num = _to_int(raw)
+        if num < 10 or _is_non_price_span(
+            t, m.start("num"), m.end("num"), raw, has_unit=True, num_val=num
+        ):
+            continue
+        val = num if num >= 100_000 else num * 1_000
+        candidates.append(
+            PriceCandidate(val, raw, "current", 0.92, ["قیمت با پیشوند صریح «قیمت:»"])
+        )
+        covered.add(raw)
+
+    # اعداد برهنه (بدون واحد) — فقط وقتی هنوز کاندیدایی نداریم یا عدد بزرگ است
     for m in _bare_pattern().finditer(t):
         if _overlaps(m, discount_spans):
             continue

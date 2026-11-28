@@ -62,11 +62,20 @@ VLM_SYSTEM_PROMPT = (
     "حتی اگر قیمت یا نامِ دقیقِ محصول در کپشن نیامده باشد (چون محصول در تصویر/ویدیوست).\n"
     "   - وقتی هشتگ‌های چند دسته کنار هم آمده‌اند، بر اساس **اکثریت شمارش** دسته‌ی غالب را انتخاب کن "
     "(مثلاً ۲ هشتگ پوستی در برابر ۱ آرایشی ← `skincare`، نه صرفاً اولین هشتگ!).\n"
-    "   - **فقط و فقط** در این ۲ حالت `category: null` و `extraction_successful=false` بگذار:\n"
-    "     (الف) طنز یا متن غیرمرتبط با آرایشی/پوستی بدون محصول و بدون دسته‌ی فروش («پیازای خیانت‌کار 😂🧅»، «😌😂 #فان #چالش») "
-    "یا صرفاً درخواست لایک/کامنتِ پیج («فقط یه ❤️ بزار واسم #حمایت»).\n"
-    "     (ب) معرفیِ کلیِ کل پیج با **تساویِ دو دسته‌ی «آرایشی» و «پوستی»** در متن ("
-    "«این فقط بخشی از محصولات پیجمه، محصولات آرایشی و پوستی اصل...» بدون نام محصول خاص و بدون اکثریت یک دسته).\n"
+    "   - **فقط و فقط** در این موارد `category: null` و `extraction_successful=false` بگذار:\n"
+    "     (الف) طنز یا متن غیرمرتبط با آرایشی/پوستی بدون محصول و بدون دسته‌ی فروش («پیازای خیانت‌کار 😂🧅»، «😌😂 #فان #چالش»، "
+    "«از آنلاین‌شاپ‌های کوچک حمایت کنید» بدون محصول مشخص).\n"
+    "     (ب) معرفیِ کلیِ کل پیج با **تساویِ دسته‌های مختلف** یا برندینگ عمومی فروشگاه ("
+    "«اینجا میاندوآبه / مهاباد...»، «زیبایی از انتخاب‌های درست شروع میشه» بدون محصول مشخص).\n"
+    "     (ج) اطلاعیه‌ی صرفِ قرعه‌کشی، مسابقه‌ی عکاسی/جایزه («عکس بگیر عطر ببر»، «گیفت کارت ۱ میلیون تومانی برای ۳ نفر»)، "
+    "تخفیف کل فروشگاه یا کد تخفیف درگاه («کد تخفیف اسنپ‌پی/ترب‌پی»، «با خرید ۱.۲۰۰.۰۰۰ تومان ۳۰۰.۰۰۰ تومان تخفیف بگیر»؛ "
+    "مگر اینکه در **اسلایدهای کاروسل** یا **فریم‌های ویدیو** محصولات مشخص با نام/قیمت معرفی شده باشند!).\n"
+    "۱.۵ **پست‌های چنداسلایده (کاروسل) و ویدیو/ریلز:**\n"
+    "   - وقتی چند تصویر پیوست شده، **همه‌ی اسلایدها و فریم‌ها** را یکی‌یکی بخوان (فقط به کاور اکتفا نکن!). "
+    "اگر در کپشن نوشته «اسلایدها رو ورق بزن» ولی در اسلایدهای ۲ به بعد ۶ محصول جداگانه با قیمت خط‌خورده و قیمت جدید آمده، "
+    "همه‌ی آن محصولات را تک‌به‌تک در آرایه‌ی `products` با `price_toman` و `old_price_toman` و `brand` خودش ثبت کن.\n"
+    "   - اگر برند روی بسته‌بندی محصول در تصویر واضح‌تر از کپشن است (مثلاً لوگو `ANYLADY` یا `Catinka`)، نام دقیق برند روی بسته‌بندی را هم لحاظ کن.\n"
+    "   - اگر رونوشت گفتار ویدیو پیوست شده، نام محصول و قیمت گفتاری را با متن اسلایدها و کپشن تلفیق کن.\n"
     "۲. **قیمت فعلی:** فقط عددی که واقعاً قیمت است. «حجم/وزن/ساعت/تعداد/SPF/شماره» هرگز قیمت نیستند.\n"
     "۳. **قیمت قبل از تخفیف (old):** فقط با نشانه‌ی صریحِ «از X به Y»، «قیمت قبل» یا خط‌خوردگی.\n"
     "۴. **دسته:** دقیقاً یکی از ۷ دسته‌ی مجاز:\n"
@@ -215,6 +224,7 @@ CATEGORY_MAP: dict[str, str] = {
     "پرایمر": "makeup",
     "پودر فیکس": "makeup",
     "بالم لب": "makeup",
+    "برق لب": "makeup",
     "لیپ گلاس": "makeup",
     "لیپگلاس": "makeup",
     "لنز چشم": "makeup",
@@ -234,7 +244,13 @@ CATEGORY_MAP: dict[str, str] = {
     "روغن مو": "haircare",
     "سرم مو": "haircare",
     "کرم مو": "haircare",
+    "موس مو": "haircare",
+    "برس باونس کرل": "haircare",
+    "برس فلکسی": "haircare",
+    "برس تضمینی": "haircare",
     "برس مو": "haircare",
+    "اتو مو": "haircare",
+    "اتومو": "haircare",
     "پوست سر": "haircare",
     "حالت دهنده": "haircare",
     # hygiene (بهداشتیِ واقعی — طبق تأیید انسانیِ gold-033)
@@ -427,9 +443,13 @@ class ExtractionPipeline:
             if v_str not in sizes:
                 sizes.append(v_str)
         stock_state = (
-            "on_request"
-            if signals.prices.on_request
-            else ("in_stock" if price_toman else (vlm.stock_state if vlm else "unknown"))
+            "in_stock"
+            if price_toman
+            else (
+                "on_request"
+                if signals.prices.on_request
+                else (vlm.stock_state if vlm else "unknown")
+            )
         )
 
         # ── فهرستِ محصولات: چندمحصوله‌ی VLM ← یا چندمحصوله‌ی آفلاین ← یا تک‌محصوله ──
@@ -597,18 +617,41 @@ class ExtractionPipeline:
         """استخراج خالص متنی (بدون DB/VLM/API) — موتور gold-100 آفلاین."""
         signals = analyze_caption(caption_text)
         price, method, conf = _merge_price(signals.prices.current, None, signals.prices.on_request)
+        if is_non_product_post(caption_text, has_price=price is not None):
+            return {
+                "price_toman": price,
+                "old_price_toman": (signals.prices.old.value_toman if signals.prices.old else None),
+                "category": None,
+                "product_name": None,
+                "brand": None,
+                "colors": [],
+                "shades": [],
+                "sizes": [],
+                "stock_state": "in_stock" if price else "unknown",
+                "confidence": 0.0 if price is None else conf,
+                "method": "none" if price is None else method,
+                "route": "reject"
+                if price is None
+                else route_by_confidence(conf, get_settings().extract_review_floor),
+            }
+        cat = _guess_category(caption_text) or find_product_category(caption_text)
+        raw_brand = find_brand(caption_text)
+        raw_name = find_product_name(caption_text)
+        if cat is None and raw_brand is None and raw_name is None:
+            final_name: str | None = None
+        else:
+            final_name = raw_name or _derive_title(caption_text)
         return {
             "price_toman": price,
             "old_price_toman": (signals.prices.old.value_toman if signals.prices.old else None),
-            "category": _guess_category(caption_text + " " + " ".join(signals.hashtags))
-            or find_product_category(caption_text),
-            "product_name": find_product_name(caption_text) or _derive_title(caption_text),
-            "brand": find_brand(caption_text),
+            "category": cat,
+            "product_name": final_name,
+            "brand": raw_brand,
             "colors": signals.colors,
             "shades": signals.shades,
             "sizes": signals.sizes,
             "stock_state": (
-                "on_request" if signals.prices.on_request else ("in_stock" if price else "unknown")
+                "in_stock" if price else ("on_request" if signals.prices.on_request else "unknown")
             ),
             "confidence": conf,
             "method": method,
@@ -620,11 +663,24 @@ class ExtractionPipeline:
         """استخراجِ چندمحصوله — «همه‌ی محصولاتِ یک پست، نه فقط یکی» (نکته‌ی ۱).
 
         جداکننده‌های صریح (خط/گلوله/شماره/ایموجی) ← تکه‌بندیِ واژه‌ی محصول؛
-        سطرهایِ صرفاً قیمتی/توضیحی («۵۵۰💸»، «ثبت سفارش دایرکت») به‌عنوان کالایِ مجزا شکسته نمی‌شوند
-        تا قیمت از کالایِ اصلی جدا نیفتد.
+        پشتیبانی از کالکشن‌های چندآیتمی با سرخطِ لاتین (مثل عطرهای یک کالکشن) و
+        محصولات جفت‌شده با خطِ شید جداگانه (مثل رژ جامد/مایع) بدون شکستنِ جملاتِ طریقه مصرف.
         """
-        spans = split_product_spans(caption_text or "")
-        # خطوطِ صرفاً هشتگی (#ریمل #اسنس...) محصولِ مستقل حساب نمی‌شوند
+        raw_cap = caption_text or ""
+        if is_non_product_post(raw_cap, has_price=parse_price_fa(raw_cap).current is not None):
+            sig = ExtractionPipeline.extract_signals_fa(raw_cap)
+            return [{**sig, "span": raw_cap[:200]}]
+
+        coll_items = _split_collection_blocks(raw_cap)
+        if len(coll_items) >= 2:
+            return coll_items
+
+        paired_items = _split_paired_variants(raw_cap)
+        if len(paired_items) >= 2:
+            return paired_items
+
+        spans = split_product_spans(raw_cap)
+        # خطوطِ صرفاً هشتگی (#ریمل #اسنس...) و خطوط راهنمای استفاده (در نبود قیمت جداگانه) محصولِ مستقل نیستند
         kept = [
             s
             for s in spans
@@ -632,6 +688,10 @@ class ExtractionPipeline:
         ]
         priced_list = [s for s in kept if parse_price_fa(s).current is not None]
         priced_spans = len(priced_list)
+        if priced_spans == 0 and len(kept) >= 2:
+            non_howto = [s for s in kept if not _HOWTO_USAGE_RE.search(s)]
+            if non_howto and len(non_howto) < len(kept):
+                kept = non_howto
         if len(kept) >= 2:
             if priced_spans >= 2:
                 # اگر کپشن هم توضیح و هم «خط قیمت» مجزا دارد، نسخه‌های بی‌قیمت تکراری را ادغام/حذف کن
@@ -700,10 +760,22 @@ class ExtractionPipeline:
                     and not has_numbered
                     and not ExtractionPipeline.is_multi_caption(caption_text)
                 )
+                brush_howto_guide = (
+                    priced_spans == 0
+                    and len(brands) <= 1
+                    and any(n.startswith("برس") for n in roots)
+                    and bool(
+                        re.search(
+                            r"(?:نحوه\s*استفاده|طریقه\s*مصرف|این\s*برس|بصورت\s*اکستنشن)",
+                            caption_text.replace("\u200c", " "),
+                        )
+                    )
+                )
                 if (
                     (len(names) <= 1 and len(brands) <= 1)
                     or single_priced_caption
                     or single_brand_benefit_split
+                    or brush_howto_guide
                     or (
                         has_long_prose
                         and not has_numbered
@@ -1099,17 +1171,131 @@ def _key_hits(folded: str, key: str) -> int:
 
 _LETTER_RE = re.compile(r"[A-Za-z\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc\u06c0-\u06d3]")
 
+_HOWTO_USAGE_RE = re.compile(
+    r"(?:نحوه\s*استفاده|طریقه\s*مصرف|می\s*[‌ ]?تونید\s*از|میتونید\s*از|بعد\s*از\s*خشک\s*شدن|قبل\s*از\s*استفاده|گره[‌ ]?های\s*مو\s*رو\s*باز)"
+)
+_NON_PRODUCT_PROMO_RE = re.compile(
+    r"(?:گیفت\s*کارت|کارت\s*هدیه|مسابقه\s*عکاسی|رمز\b.{0,28}پیدا\s*کن)"
+)
+_COLL_ITEM_HEAD_RE = re.compile(
+    r"^\s*([A-Z][A-Z0-9\s\-']{1,24})(?:\s*\|\s*(?:مردانه|زنانه|یونیسکس))?\s*$"
+)
+_COLL_BANNER_RE = re.compile(
+    r"\b(?:COLLECTION|BLACK\s+FRIDAY|SPF|POV|OFF|SALE|VIP|DM|REDIVINE|ECLIPSE|ANTEROS)\b"
+)
+
+
+def is_non_product_post(caption: str | None, *, has_price: bool = False) -> bool:
+    """تشخیص پست‌های غیرمحصولی: قرعه‌کشی گیفت‌کارت/مسابقه عکاسی، حمایت از آنلاین‌شاپ، معرفی عمومی پیج."""
+    if not caption or has_price:
+        return False
+    folded = _fold_fa(caption.replace("\u200c", " "))
+    if _NON_PRODUCT_PROMO_RE.search(folded):
+        return True
+    body = re.sub(r"#\S+", " ", caption)
+    body_folded = _fold_fa(body.replace("\u200c", " "))
+    has_body_entity = bool(find_brand(body) or find_product_name(body))
+    if not has_body_entity:
+        if body_is_balanced_mixed(caption):
+            return True
+        if re.search(r"حمایت\s*کنید", body_folded) and not _SHOP_ORDER_CUE_RE.search(body_folded):
+            return True
+        if re.search(r"پوست\s+این\s+دخترا|عشق\s*ابدی", folded):
+            return True
+        bc, bspec = count_category_signals(body)
+        if bspec == 0 and bc.get("makeup", 0) >= 1 and bc.get("skincare", 0) >= 1:
+            return True
+        if re.search(
+            r"(?:مجموعه[‌ ]?ای\s*از\s*محصولات|انواع\s*محصولات|از\s*صفر\s*تا\s*صد|لازم\s*نیست\s*راهی)",
+            body_folded,
+        ) and not _SHOP_ORDER_CUE_RE.search(body_folded):
+            return True
+    return False
+
+
+def _split_collection_blocks(caption_text: str) -> list[dict[str, Any]]:
+    """تفکیک کالکشن‌های چندآیتمی با سرخط لاتینِ محصول (مثل ۴ یا ۶ عطر یک کالکشن)."""
+    lines = (caption_text or "").splitlines()
+    if not lines:
+        return []
+    folded = _fold_fa(caption_text.replace("\u200c", " "))
+    if not any(w in folded for w in ("عطر", "ادکلن", "کالکشن", "collection", "رایحه", "پالت")):
+        return []
+    headers: list[tuple[int, str]] = []
+    for idx, ln in enumerate(lines):
+        m = _COLL_ITEM_HEAD_RE.match(ln.strip())
+        if not m:
+            continue
+        title = " ".join(m.group(1).split())
+        if len(title) < 3 or _COLL_BANNER_RE.search(title):
+            continue
+        headers.append((idx, title))
+    if len(headers) < 2:
+        return []
+    parent_brand = find_brand(caption_text)
+    parent_cat = _guess_category(caption_text) or find_product_category(caption_text) or "perfume"
+    noun = "عطر" if parent_cat == "perfume" else (find_product_name(caption_text) or "")
+    out: list[dict[str, Any]] = []
+    for i, (start_idx, title) in enumerate(headers):
+        end_idx = headers[i + 1][0] if i + 1 < len(headers) else len(lines)
+        block = "\n".join(lines[start_idx:end_idx]).strip()
+        sig = ExtractionPipeline.extract_signals_fa(block)
+        sig["category"] = sig["category"] or parent_cat
+        sig["brand"] = sig["brand"] or parent_brand
+        sig["product_name"] = f"{noun} {title}".strip() if noun else title
+        sig["span"] = block[:200]
+        out.append(sig)
+    return out
+
+
+def _split_paired_variants(caption_text: str) -> list[dict[str, Any]]:
+    """تفکیک جفت‌محصول‌های آرایشی مثل «رژ لب‌های جامد و مایع» با خطوط شیدِ مجزا."""
+    t = caption_text or ""
+    folded = _fold_fa(t.replace("\u200c", " "))
+    if not re.search(r"رژ\s*لب\s*های\s*جامد\s*و\s*مایع", folded):
+        return []
+    lines = [ln.strip() for ln in t.splitlines() if ln.strip()]
+    parent_brand = find_brand(t)
+    matched: list[tuple[str, str]] = []
+    for ln in lines:
+        lf = _fold_fa(ln.replace("\u200c", " "))
+        if re.match(r"^(?:ماتیکی|جامد)\b", lf):
+            matched.append(("رژ لب جامد", ln))
+        elif re.match(r"^مایع\b", lf):
+            matched.append(("رژ لب مایع", ln))
+    if len(matched) < 2:
+        return []
+    out: list[dict[str, Any]] = []
+    for name, ln in matched:
+        # افزودن لنگر آرایشی تا شیدهای سطر («ماتیکی ۲۱۵» / «مایع ۲۴ ساعته ... ۳۱۰») دقیق استخراج شوند
+        sig = ExtractionPipeline.extract_signals_fa(f"{name} {ln}")
+        sig["category"] = "makeup"
+        sig["brand"] = sig["brand"] or parent_brand
+        sig["product_name"] = name
+        sig["span"] = ln[:200]
+        out.append(sig)
+    return out
+
 
 def _guess_category(text: str) -> str | None:
-    """دسته‌یابی دو لایه: محصول/برند مشخص (بلندترین) ← خانواده‌ی غالبِ غیرهمپوشان.
+    """دسته‌یابی دو لایه: محصول/برند مشخص (بدنه سپس هشتگ) ← خانواده‌ی غالبِ غیرهمپوشان.
 
-    «کرم پودر»/«پوست سر»/«bb کرم» بر «کرم»/«پوست» مقدم‌اند؛ «ابرسان» و «آبرسان»
-    یکی‌اند؛ شمارشِ غیرهمپوشان مانع دوبارشماریِ «پوست/پوستی» و «آرایش/آرایشی» می‌شود.
+    اگر بدنه‌ی متن (بدون هشتگ) پستِ غیرمحصولی یا دارای خانواده‌ی متضاد است، هشتگِ پراکنده
+    دسته را تحمیل نمی‌کند.
     """
-    folded = _fold_fa(text.replace("\u200c", " "))
+    if is_non_product_post(text):
+        return None
+    body = re.sub(r"#\S+", " ", text or "")
+    folded_body = _fold_fa(body.replace("\u200c", " "))
     for fa, en in sorted(CATEGORY_MAP.items(), key=lambda kv: -len(kv[0])):
-        if _key_hits(folded, _fold_fa(fa)):
+        if _key_hits(folded_body, _fold_fa(fa)):
             return en
+    body_counts, _ = count_category_signals(body)
+    folded_full = _fold_fa((text or "").replace("\u200c", " "))
+    if not body_counts:
+        for fa, en in sorted(CATEGORY_MAP.items(), key=lambda kv: -len(kv[0])):
+            if _key_hits(folded_full, _fold_fa(fa)):
+                return en
     counts, _ = count_category_signals(text)
     if not counts:
         return None

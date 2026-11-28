@@ -260,12 +260,38 @@ def normalize_ig_web_item(raw: dict[str, Any], username: str = "") -> dict[str, 
         cand_urls.extend(_first_image_url_from_node(node))
         iv2 = {"candidates": [{"url": u} for u in dict.fromkeys(cand_urls)]}
 
+    carousel = node.get("carousel_media") or []
+    if not carousel:
+        sidecar = (node.get("edge_sidecar_to_children") or {}).get("edges") or []
+        for edge in sidecar:
+            ch = (edge or {}).get("node") or {}
+            if not ch:
+                continue
+            ch_iv2 = ch.get("image_versions2") or (
+                {"candidates": [{"url": ch["display_url"]}]} if ch.get("display_url") else {}
+            )
+            ch_vv = ch.get("video_versions") or (
+                [{"url": ch["video_url"]}] if ch.get("video_url") else []
+            )
+            carousel.append(
+                {
+                    "id": str(ch.get("id") or ch.get("pk") or ""),
+                    "media_type": 2 if ch.get("is_video") else 1,
+                    "image_versions2": ch_iv2,
+                    "video_versions": ch_vv,
+                }
+            )
+
+    video_versions = node.get("video_versions") or (
+        [{"url": node["video_url"]}] if isinstance(node.get("video_url"), str) else []
+    )
+
     out: dict[str, Any] = {
         "pk": pk,
         "id": str(node.get("id") or (f"{pk}_{user_pk}" if user_pk else pk)),
         "code": code,
-        "media_type": node.get("media_type") or (8 if node.get("carousel_media") else 1),
-        "product_type": node.get("product_type") or "feed",
+        "media_type": node.get("media_type") or (8 if carousel else (2 if video_versions else 1)),
+        "product_type": node.get("product_type") or ("clips" if video_versions else "feed"),
         "taken_at": node.get("taken_at") or node.get("taken_at_timestamp"),
         "like_count": node.get("like_count")
         if node.get("like_count") is not None
@@ -278,9 +304,12 @@ def normalize_ig_web_item(raw: dict[str, Any], username: str = "") -> dict[str, 
         "caption": {"text": caption_text},
         "user": {"pk": user_pk, "username": uname, "full_name": full_name},
         "image_versions2": iv2,
-        "carousel_media": node.get("carousel_media") or [],
+        "carousel_media": carousel,
+        "video_versions": video_versions,
         "_tag": f"ig_{uname}",
     }
+    if node.get("video_duration") is not None:
+        out["video_duration"] = node["video_duration"]
     if isinstance(node.get("image_data_url"), str) and node["image_data_url"].startswith(
         "data:image/"
     ):
@@ -774,32 +803,43 @@ async def ingest_ig_raw_items(
                 session.add(raw_item)
                 await session.flush()
 
-            local_img: str | None = None
+            local_imgs: list[str] = []
             data_url = norm.get("image_data_url")
             if download_media and isinstance(data_url, str):
                 mf = await _archive_data_url(session, raw_item, data_url, mdir)
                 if mf is not None:
-                    local_img = mf.local_path
+                    local_imgs.append(mf.local_path)
                     new_media_files += 1
             elif archiver is not None:
                 urls = media_urls_from_raw(norm)
-                saved = await archiver.archive_urls(raw_item, urls, max_per_item=1)
+                saved = await archiver.archive_urls(raw_item, urls, max_per_item=15)
                 if saved:
-                    local_img = saved[0].local_path
+                    local_imgs.extend(m.local_path for m in saved)
                     new_media_files += len(saved)
 
-            if not local_img:
-                first_mf = (
-                    await session.execute(
-                        select(MediaFile).where(MediaFile.raw_item_id == raw_item.id).limit(1)
+            if not local_imgs:
+                existing_mfs = (
+                    (
+                        await session.execute(
+                            select(MediaFile)
+                            .where(MediaFile.raw_item_id == raw_item.id)
+                            .order_by(MediaFile.id)
+                        )
                     )
-                ).scalar_one_or_none()
-                if first_mf is not None:
-                    local_img = first_mf.local_path
+                    .scalars()
+                    .all()
+                )
+                local_imgs = [
+                    m.local_path
+                    for m in existing_mfs
+                    if not str(m.local_path).lower().endswith(".mp4")
+                ]
 
             norm_copy = dict(norm)
-            if local_img:
-                norm_copy["image_path"] = local_img
+            if local_imgs:
+                norm_copy["image_path"] = local_imgs[0]
+                norm_copy["image_paths"] = local_imgs
+            norm_copy["carousel_count"] = len(norm.get("carousel_media") or [])
             normalized_all.append(norm_copy)
 
         for p in pages_cache.values():

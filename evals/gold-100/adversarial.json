@@ -2,231 +2,435 @@
   {
     "id": "adv-001",
     "caption": "قیمت عالی! کرم ضد آفتاب سان‌سل فقط ۵۵۰ 💸",
-    "expected": {"price_toman": 550000, "stock_state": "in_stock", "category": "skincare"}
+    "expected": {
+      "price_toman": 550000,
+      "stock_state": "in_stock",
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-002",
     "caption": "ریمل اسنس موجود شد ۵۵۰💸",
-    "expected": {"price_toman": 550000, "stock_state": "in_stock", "category": "makeup"}
+    "expected": {
+      "price_toman": 550000,
+      "stock_state": "in_stock",
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-003",
     "caption": "کرم پودر میبلین ۳۸۰,۰۰۰",
-    "expected": {"price_toman": 380000, "stock_state": "in_stock", "category": "makeup"}
+    "expected": {
+      "price_toman": 380000,
+      "stock_state": "in_stock",
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-004",
     "caption": "فقط ۴/۸۰",
-    "expected": {"price_toman": 4800000, "stock_state": "in_stock"}
+    "expected": {
+      "price_toman": 4800000,
+      "stock_state": "in_stock"
+    }
   },
   {
     "id": "adv-005",
     "caption": "پک شیگلم ۶۹۵,۰۰۰",
-    "expected": {"price_toman": 695000, "stock_state": "in_stock", "category": "makeup"}
+    "expected": {
+      "price_toman": 695000,
+      "stock_state": "in_stock",
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-006",
     "caption": "قیمت قبل ۲,۵۰۰,۰۰۰ تومان",
-    "expected": {"price_toman": null, "old_price_toman": 2500000, "stock_state": "unknown"}
+    "expected": {
+      "price_toman": null,
+      "old_price_toman": 2500000,
+      "stock_state": "unknown"
+    }
   },
   {
     "id": "adv-007",
     "caption": "کرم ضد آفتاب سان‌سل",
-    "expected": {"price_toman": null, "old_price_toman": null, "stock_state": "unknown", "category": "skincare"}
+    "expected": {
+      "price_toman": null,
+      "old_price_toman": null,
+      "stock_state": "unknown",
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-008",
     "caption": "قیمت توافقی",
-    "expected": {"price_toman": null, "stock_state": "on_request"}
+    "expected": {
+      "price_toman": null,
+      "stock_state": "on_request"
+    }
   },
   {
     "id": "adv-009",
     "caption": "موجود در چند رایحه جذاب 🌸 برای قیمت و سفارش دایرکت پیام بده 💌",
-    "expected": {"price_toman": null, "stock_state": "on_request"}
+    "expected": {
+      "price_toman": null,
+      "stock_state": "on_request"
+    }
   },
   {
     "id": "adv-010",
     "caption": "کرم ضد آفتاب سان‌سل ۵۵۰",
-    "expected": {"price_toman": 550000, "stock_state": "in_stock", "category": "skincare"}
+    "expected": {
+      "price_toman": 550000,
+      "stock_state": "in_stock",
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-011",
     "caption": "شماره ۱۲ برای من چطوره؟",
-    "expected": {"shades": ["12"], "sizes": [], "colors": []}
+    "expected": {
+      "shades": [
+        "12"
+      ],
+      "sizes": [],
+      "colors": []
+    }
   },
   {
     "id": "adv-012",
     "caption": "ضد آفتاب سان‌سل ۵۵۰",
-    "expected": {"price_toman": 550000, "category": "skincare"}
+    "expected": {
+      "price_toman": 550000,
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-013",
     "caption": "قیمت: ۱,۲۰۰,۰۰۰ تومان",
-    "expected": {"price_toman": 1200000, "stock_state": "in_stock"}
+    "expected": {
+      "price_toman": 1200000,
+      "stock_state": "in_stock"
+    }
   },
   {
     "id": "adv-014",
     "caption": "هر دو کدومشون رو بیار؟",
-    "expected": {"price_toman": null, "category": null}
+    "expected": {
+      "price_toman": null,
+      "category": null
+    }
   },
   {
     "id": "adv-015",
     "caption": "لوسیون بدن ویکتوریا سیکرت 🌸",
-    "expected": {"category": "deo_fragrance"}
+    "expected": {
+      "category": "deo_fragrance"
+    }
   },
   {
     "id": "adv-016",
     "caption": "ادوپرفیوم تام فورد ۹۰ میل",
-    "expected": {"category": "perfume", "brand": "تام فورد"}
+    "expected": {
+      "category": "perfume",
+      "brand": "تام فورد"
+    }
   },
   {
     "id": "adv-017",
     "caption": "بادی اسپلش بث اند بادی 🥹",
-    "expected": {"category": "deo_fragrance"}
+    "expected": {
+      "category": "deo_fragrance"
+    }
   },
   {
     "id": "adv-018",
     "caption": "مام قارچی داو 🍄 اسپری داو 🌸 لوسیون بدن داو",
-    "expected": {"category": "deo_fragrance", "min_products": 3}
+    "expected": {
+      "category": "deo_fragrance",
+      "min_products": 3
+    }
   },
   {
     "id": "adv-019",
     "caption": "سیوش کن اگه دنبال ابرسان با کیفیت و با قیمت خوب میگردی👌🏻🤍 امپول کلاژن فارم استی",
-    "expected": {"product_name": "امپول کلاژن", "brand": "فارم استی", "category": "skincare"}
+    "expected": {
+      "product_name": "امپول کلاژن",
+      "brand": "فارم استی",
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-020",
     "caption": "سه محصول نجات بخش روتینم!🤍 ۱.دور چشم نامبوزین ۲.اسنس نامبوزین ۳.ابرسان فارم استی",
-    "expected": {"min_products": 3, "is_multi_product": true}
+    "expected": {
+      "min_products": 3,
+      "is_multi_product": true
+    }
   },
   {
     "id": "adv-021",
     "caption": "تونر صورت کلینیک برای پوست‌های چرب",
-    "expected": {"category": "skincare", "brand": "کلینیک"}
+    "expected": {
+      "category": "skincare",
+      "brand": "کلینیک"
+    }
   },
   {
     "id": "adv-022",
     "caption": "فوندیشن میبلین با پوشش بالا",
-    "expected": {"category": "makeup", "brand": "میبلین"}
+    "expected": {
+      "category": "makeup",
+      "brand": "میبلین"
+    }
   },
   {
     "id": "adv-023",
     "caption": "کانسیلر شیگلم محو‌کننده‌ی تیرگی",
-    "expected": {"category": "makeup", "brand": "شیگلم"}
+    "expected": {
+      "category": "makeup",
+      "brand": "شیگلم"
+    }
   },
   {
     "id": "adv-024",
     "caption": "ضد چروک کلینیک برای دور چشم",
-    "expected": {"category": "skincare"}
+    "expected": {
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-025",
     "caption": "لاک ناخن قرمز",
-    "expected": {"category": "makeup"}
+    "expected": {
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-026",
     "caption": "ماسک موی ترمیم‌کننده برای موهای آسیب‌دیده",
-    "expected": {"category": "haircare"}
+    "expected": {
+      "category": "haircare"
+    }
   },
   {
     "id": "adv-027",
     "caption": "ضدعفونی کننده‌ی دست کامان",
-    "expected": {"category": "hygiene"}
+    "expected": {
+      "category": "hygiene"
+    }
   },
   {
     "id": "adv-028",
     "caption": "ماسک صورت آبرسان برای پوست خشک",
-    "expected": {"category": "skincare"}
+    "expected": {
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-029",
     "caption": "ادکلن و عطر خنک تابستانی با ماندگاری بالا",
-    "expected": {"category": "perfume"}
+    "expected": {
+      "category": "perfume"
+    }
   },
   {
     "id": "adv-030",
     "caption": "اسپری بدن خوشبو کننده و ضد تعریق ۴۸ ساعته",
-    "expected": {"category": "deo_fragrance"}
+    "expected": {
+      "category": "deo_fragrance"
+    }
   },
   {
     "id": "adv-031",
     "caption": "خط چشم ضدآب و خطچشم مویی مشکی",
-    "expected": {"category": "makeup"}
+    "expected": {
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-032",
     "caption": "رژ لب مخملی مات بدون سرب",
-    "expected": {"category": "makeup"}
+    "expected": {
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-033",
     "caption": "پرایمر، پنکیک و هایلایتر شاین دار",
-    "expected": {"category": "makeup"}
+    "expected": {
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-034",
     "caption": "ضدآفتاب بی‌رنگ و کرم روشن کننده پوست",
-    "expected": {"category": "skincare"}
+    "expected": {
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-035",
     "caption": "پودر برنزه صورت مناسب تابستان",
-    "expected": {"category": "makeup"}
+    "expected": {
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-036",
     "caption": "فیس واش، میسلار و ژل شستشو برای شستشوی صورت",
-    "expected": {"category": "skincare"}
+    "expected": {
+      "category": "skincare"
+    }
   },
   {
     "id": "adv-037",
     "caption": "روغن مو، سرم مو، نرم کننده و حالت دهنده گیاهی",
-    "expected": {"category": "haircare"}
+    "expected": {
+      "category": "haircare"
+    }
   },
   {
     "id": "adv-038",
     "caption": "دستمال مرطوب و پد بهداشتی روزانه",
-    "expected": {"category": "hygiene"}
+    "expected": {
+      "category": "hygiene"
+    }
   },
   {
     "id": "adv-039",
     "caption": "رژگونه کرمی، مداد لب، تینت و پودر فیکس با تخفیف ویژه ۲/۵۳۰ ← ۱/۸۹۸ تومان",
-    "expected": {"category": "makeup", "price_toman": 1898000, "old_price_toman": 2530000}
+    "expected": {
+      "category": "makeup",
+      "price_toman": 1898000,
+      "old_price_toman": 2530000
+    }
   },
   {
     "id": "adv-040",
     "caption": "فوم شستشو و اسپری ضدآفتاب و اسپری ضد آفتاب و اسپری لایه بردار حجم ۱۰۰ میل",
-    "expected": {"category": "skincare", "price_toman": null}
+    "expected": {
+      "category": "skincare",
+      "price_toman": null
+    }
   },
   {
     "id": "adv-041",
     "caption": "رژ گونه هلویی حجم ۴.۱ گرم | قیمت ۲۹۷ تومان | تماس ۰۹۱۲۳۴۵۶۷۸۹ | واتساپ +971503413732",
-    "expected": {"category": "makeup", "price_toman": 297000}
+    "expected": {
+      "category": "makeup",
+      "price_toman": 297000
+    }
   },
   {
     "id": "adv-042",
     "caption": "ادکلن مردانه سال 2025 | کد تخفیف : ۲۰۲۴۱۲۰۱",
-    "expected": {"category": "perfume", "price_toman": null}
+    "expected": {
+      "category": "perfume",
+      "price_toman": null
+    }
   },
   {
     "id": "adv-043",
     "caption": "بی بی کرم و سی سی کرم و لنز رنگی و لنز چشم طبیعی",
-    "expected": {"category": "makeup"}
+    "expected": {
+      "category": "makeup"
+    }
   },
   {
     "id": "adv-044",
     "caption": "ماسک ورقه‌ای آبرسان پوست صورت قیمت 98t",
-    "expected": {"category": "skincare", "price_toman": 98000}
+    "expected": {
+      "category": "skincare",
+      "price_toman": 98000
+    }
   },
   {
     "id": "adv-045",
     "caption": "کرم مو و برس مو بامبو برای جلوگیری از گره موها",
-    "expected": {"category": "haircare"}
+    "expected": {
+      "category": "haircare"
+    }
   },
   {
     "id": "adv-046",
     "caption": "مسابقه بلک فرایدی باشگاه مشتریان! جایزه این پست: گیفت کارت ۱ میلیون تومانی برای ۳ نفر",
-    "expected": {"category": null, "price_toman": null}
+    "expected": {
+      "category": null,
+      "price_toman": null
+    }
+  },
+  {
+    "id": "adv-047",
+    "caption": "تینت لب کاتینکا\nقیمت محصول: 53\nسفارش:دایرکت",
+    "expected": {
+      "price_toman": 53000,
+      "category": "makeup",
+      "brand": "کاتینکا",
+      "stock_state": "in_stock",
+      "shades": []
+    },
+    "note": "قیمت دوقطبی صریح «قیمت محصول: 53» نباید تحت‌الشعاع «سفارش:دایرکت» قرار گیرد و نباید شید ۵۳ شود"
+  },
+  {
+    "id": "adv-048",
+    "caption": "با خرید ۱.۲۰۰.۰۰۰ تومان ۳۰۰.۰۰۰ تومان تخفیف بگیر در درگاه اسنپ پی #بلک_فرایدی",
+    "expected": {
+      "price_toman": null,
+      "category": null
+    },
+    "note": "آستانه سبد خرید و مبلغ بن تخفیف هرگز قیمت محصول نیستند"
+  },
+  {
+    "id": "adv-049",
+    "caption": "ANTEROS یک خانه عطر مدرن است:\nSHADOWEN | مردانه\nتیره با فلفل صورتی و صندل\nOBSIDIAN | مردانه\nبا تمشک و زعفران",
+    "expected": {
+      "category": "perfume",
+      "brand": "آنتروس",
+      "colors": [],
+      "min_products": 2,
+      "is_multi_product": true
+    },
+    "note": "فلفل صورتی نت عطری است نه رنگ محصول + تفکیک بلوک‌های کالکشن عطر"
+  },
+  {
+    "id": "adv-050",
+    "caption": "رژ لب های جامد و مایع برند رژ مل\nماتیکی ۲۱۵\nمایع ۲۴ ساعته شماره های ۳۱۰-۳۰۱-۳۱۶",
+    "expected": {
+      "price_toman": null,
+      "category": "makeup",
+      "brand": "رژ مل",
+      "shades": [
+        "310",
+        "301",
+        "316",
+        "215"
+      ],
+      "min_products": 2,
+      "is_multi_product": true
+    },
+    "note": "۲۴ ساعته و شماره های ۳۱۰-۳۰۱-۳۱۶ و ماتیکی ۲۱۵ قیمت نیستند و جفت رژ جامد/مایع جدا می‌شوند"
+  },
+  {
+    "id": "adv-051",
+    "caption": "سرم هیالورونات گریفین قیمت:۱.۰۹۲.۰۰۰ تومان",
+    "expected": {
+      "price_toman": 1092000,
+      "category": "skincare",
+      "brand": "گریفین",
+      "product_name": "سرم هیالورونات"
+    },
+    "note": "جداکننده هزارگان نقطه‌ای چندبخشی ۱.۰۹۲.۰۰۰ و تفکیک نام سرم از برند گریفین"
+  },
+  {
+    "id": "adv-052",
+    "caption": "اتو مو مسافرتی\nقیمت محصول:۱۲۵\nسفارش:دایرکت",
+    "expected": {
+      "price_toman": 125000,
+      "category": "haircare",
+      "stock_state": "in_stock"
+    },
+    "note": "اتو مو در دسته‌ی haircare و قیمت ۱۲۵ هزار تومان صریح"
   }
 ]

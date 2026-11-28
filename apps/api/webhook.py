@@ -143,7 +143,14 @@ async def boxapi_webhook(
 
     # پاسخ خودکار P0 + پیش‌نویس کاتالوگ A1 — در پس‌زمینه، تا پاسخ وب‌هوک تأخیر نگیرد
     # (BoxAPI در صورت timeout تا ۳ بار retry می‌کند؛ پاسخ سریع = بدون پاسخ تکراری)
-    from peyja.loop.reply import build_catalog_auto_reply, send_auto_reply
+    from dataclasses import replace
+
+    from peyja.loop.reply import (
+        _extract_media_id,
+        build_catalog_auto_reply,
+        record_action_log,
+        send_auto_reply,
+    )
 
     # برای هر فرستنده یا کامنت فقط یک پاسخ خودکار (چند پیام در یک payload = یک پاسخ)
     replied_to: set[str] = set()
@@ -164,15 +171,39 @@ async def boxapi_webhook(
             dedup_key = (reply.comment_id or reply.recipient_id) if reply else ""
             if reply and dedup_key not in replied_to:
                 replied_to.add(dedup_key)
-                _log.info("🤖 پاسخ خودکار زمان‌بندی شد → %s", dedup_key)
-                background_tasks.add_task(send_auto_reply, reply)
-            elif classified.kind == "inbound_message":
+                scheduled = replace(reply, event_id=event_id)
+                _log.info("🤖 پاسخ خودکار زمان‌بندی شد → %s (%s)", dedup_key, scheduled.rule_id)
+                background_tasks.add_task(send_auto_reply, scheduled)
+            elif classified.kind in ("inbound_message", "comment") and dedup_key not in replied_to:
+                if classified.kind == "comment":
+                    reason = (
+                        "catalog_auto_reply=false و AUTO_REPLY_TEXT خالی"
+                        if not settings.catalog_auto_reply and not settings.auto_reply_text
+                        else (
+                            "کامنت فاقد کلیدواژه‌ی استعلام یا تطابق کاتالوگ"
+                            if not shadow_draft
+                            else "catalog_auto_reply=false (فقط پیش‌نویس A1 ساخته شد)"
+                        )
+                    )
+                else:
+                    reason = "AUTO_REPLY_TEXT خالی و عدم تطابق کاتالوگ"
                 _log.info(
-                    "↩️ بدون پاسخ خودکار برای %s (متن=%s account=%s kind=%s)",
-                    classified.ig_user_id,
-                    "set" if settings.auto_reply_text else "EMPTY",
-                    classified.account_id,
+                    "↩️ بدون پاسخ خودکار برای %s (kind=%s reason=%s)",
+                    classified.ig_user_id or classified.mid,
                     classified.kind,
+                    reason,
+                )
+                await record_action_log(
+                    event_id=event_id,
+                    rule_id=f"{classified.kind}_skip",
+                    channel="private_reply" if classified.kind == "comment" else "dm",
+                    account_id=classified.account_id,
+                    target_user_id=classified.ig_user_id,
+                    target_media_id=_extract_media_id(classified),
+                    comment_id=classified.mid if classified.kind == "comment" else None,
+                    message_preview=shadow_draft,
+                    status="skipped",
+                    error=reason,
                 )
 
     return {"status": "accepted", "event_type": event_type}
