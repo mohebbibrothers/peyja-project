@@ -33,14 +33,19 @@ def build_product_machine_view(
     policy: SellerPolicy | None = None,
     trust: dict[str, Any] | None = None,
     channel: str = "storefront",
+    agent_discount_pct: float = 0.0,
 ) -> dict[str, Any]:
-    """نمای کامل ماشینی یک محصول (مطابق بخش ۹.۲ سند نهایی: UCP + x_rasta_evidence + x_rasta_trust)."""
+    """نمای کامل ماشینی یک محصول (مطابق بخش ۹.۲ سند نهایی: UCP + x_rasta_evidence + x_rasta_trust + قیمت per-agent)."""
     base_price = item.get("price_toman")
     eff_price = compute_channel_price(
         base_price,
         channel=channel,
         channel_fees=policy.channel_fees if policy else None,
     )
+    max_corr = float(policy.max_discount_pct or 0.0) if policy else 0.0
+    applied_disc = min(max(0.0, float(agent_discount_pct)), max_corr)
+    if eff_price and applied_disc > 0:
+        eff_price = int(round((eff_price * (1.0 - applied_disc / 100.0)) / 1000.0) * 1000)
     ev_list = item.get("evidence") or []
     top_ev = ev_list[0] if ev_list else {}
     return {
@@ -53,13 +58,20 @@ def build_product_machine_view(
         "seller": item.get("seller"),
         "channel": channel,
         "price": (
-            {"amount": int(eff_price) * 10, "amount_toman": eff_price, "currency": "IRR"}
+            {
+                "amount": int(eff_price) * 10,
+                "amount_toman": eff_price,
+                "currency": "IRR",
+                "agent_discount_pct": applied_disc,
+            }
             if eff_price
             else None
         ),
         "availability": {
             "available": item.get("stock_state") == "in_stock" and not item.get("stale"),
             "stock_state": item.get("stock_state"),
+            "on_hand": item.get("on_hand"),
+            "reserved": item.get("reserved_qty", 0),
             "needs_confirmation": bool(item.get("stale") or not item.get("verified")),
         },
         "lead_time": {"tehran_days": 1, "other_days": 3},

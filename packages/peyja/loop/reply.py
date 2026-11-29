@@ -235,6 +235,7 @@ async def build_catalog_auto_reply(
     """تولید پاسخ مدرک‌محور از کاتالوگ (DM + private_reply) با Verifier، نردبان A0-A4 و ضد-تزریق."""
     from peyja.runtime.verifier import (
         record_agent_audit,
+        route_intent,
         sanitize_untrusted_text,
         verify_outgoing_reply,
     )
@@ -256,6 +257,21 @@ async def build_catalog_auto_reply(
             verifier_reason="الگوی prompt-injection در پیام ورودی مسدود شد.",
             payload={"raw_preview": (ev.text or "")[:160]},
         )
+
+    if ev.kind == "handoff":
+        if session is not None:
+            await record_agent_audit(
+                session,
+                page_id=page_id,
+                agent_name="ops",
+                tool_name="meta_handoff",
+                permission_tier="P1",
+                effect="read",
+                verifier_verdict="escalate",
+                verifier_reason="تحویل رویداد از Meta Business Agent / درخواست خرید به اپراتور.",
+                payload={"summary": clean_text[:200], "ig_user_id": ev.ig_user_id},
+            )
+        return None, None
 
     if ev.kind == "comment":
         if not (ev.account_id and ev.mid):
@@ -319,6 +335,36 @@ async def build_catalog_auto_reply(
     allowed, _reason = can_send(state, human_agent_tag=human_agent_tag)
     if not allowed:
         return None, None
+
+    intent_info = route_intent(clean_text)
+    if intent_info["intent"] in ("escalation", "return_complaint"):
+        if session is not None:
+            await record_agent_audit(
+                session,
+                page_id=page_id,
+                agent_name=str(intent_info["agent"]),
+                tool_name="escalate_to_human",
+                permission_tier="P1",
+                effect="read",
+                verifier_verdict="escalate",
+                verifier_reason=f"ارجاع ساختاری نیت «{intent_info['intent']}» به ادمین انسان.",
+                payload={"recipient_id": ev.ig_user_id, "preview": clean_text[:160]},
+            )
+        handoff_msg = (
+            "پیام شما برای پیگیری سریع و دقیق به ادمین فروش منتقل شد 🌸 لطفاً کد سفارش یا جزئیات را در یک پیام ارسال کنید."
+            if intent_info["intent"] == "return_complaint"
+            else "درخواست شما برای بررسی همکاران فروش/عمده ثبت شد و خیلی زود پاسخ می‌دهند 🌸"
+        )
+        return (
+            AutoReply(
+                account_id=ev.account_id,
+                recipient_id=ev.ig_user_id,
+                message=handoff_msg,
+                rule_id=f"handoff_{intent_info['intent']}",
+                target_media_id=media_id,
+            ),
+            handoff_msg,
+        )
 
     draft_text = None
     matched_items = []

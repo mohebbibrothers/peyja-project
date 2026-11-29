@@ -383,6 +383,7 @@ class ExtractionPipeline:
             "stored": 0,
             "human_review": 0,
             "rejected": 0,
+            "merged": 0,
             "vlm_calls": 0,
         }
         try:
@@ -570,6 +571,7 @@ class ExtractionPipeline:
             "stored": 0,
             "human_review": 0,
             "rejected": 0,
+            "merged": 0,
         }
         for spec in specs:
             route_conf = float(spec["confidence"])
@@ -593,28 +595,78 @@ class ExtractionPipeline:
             status = {"store": "confirmed", "review": "candidate", "reject": "rejected"}[route]
             stats[{"store": "stored", "review": "human_review", "reject": "rejected"}[route]] += 1
 
-            product = Product(
-                page_id=page_id,
-                title_fa=spec["title"],
+            c_key = build_canonical_key(
+                brand=spec["brand"],
+                product_name=spec["name"],
                 category=spec["category"],
-                attributes={
-                    "product_name": spec["name"],
-                    "brand": spec["brand"],
-                    "colors": spec["colors"],
-                    "shades": spec["shades"],
-                    "sizes": spec["sizes"],
-                    "volume_ml": spec["volume_ml"],
-                    "spf": spec["spf"],
-                },
-                status=status,
             )
-            self.session.add(product)
-            await self.session.flush()
-            stats["products"] += 1
+            existing_prod: Product | None = None
+            if c_key and status != "rejected":
+                existing_prod = (
+                    (
+                        await self.session.execute(
+                            select(Product)
+                            .where(
+                                Product.page_id == page_id,
+                                Product.canonical_key == c_key,
+                                Product.status != "rejected",
+                            )
+                            .order_by(Product.id.asc())
+                            .limit(1)
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
 
-            variant = Variant(product_id=product.id, options=None)
-            self.session.add(variant)
-            await self.session.flush()
+            if existing_prod is not None:
+                product = existing_prod
+                if status == "confirmed" and product.status != "confirmed":
+                    product.status = "confirmed"
+                merged_attrs = dict(product.attributes or {})
+                for k_list in ("colors", "shades", "sizes"):
+                    merged_attrs[k_list] = list(
+                        dict.fromkeys([*(merged_attrs.get(k_list) or []), *(spec[k_list] or [])])
+                    )
+                product.attributes = merged_attrs
+                variant = (
+                    (
+                        await self.session.execute(
+                            select(Variant).where(Variant.product_id == product.id)
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if variant is None:
+                    variant = Variant(product_id=product.id, options=None)
+                    self.session.add(variant)
+                    await self.session.flush()
+                stats["merged"] += 1
+            else:
+                product = Product(
+                    page_id=page_id,
+                    title_fa=spec["title"],
+                    canonical_key=c_key,
+                    category=spec["category"],
+                    attributes={
+                        "product_name": spec["name"],
+                        "brand": spec["brand"],
+                        "colors": spec["colors"],
+                        "shades": spec["shades"],
+                        "sizes": spec["sizes"],
+                        "volume_ml": spec["volume_ml"],
+                        "spf": spec["spf"],
+                    },
+                    status=status,
+                )
+                self.session.add(product)
+                await self.session.flush()
+                stats["products"] += 1
+
+                variant = Variant(product_id=product.id, options=None)
+                self.session.add(variant)
+                await self.session.flush()
 
             offer = Offer(
                 variant_id=variant.id,
@@ -1007,12 +1059,13 @@ class ExtractionPipeline:
     ) -> SafeProductExtraction | None:
         """پاسخ کامل VLM (متن + اسلایدها/فریم‌ها + رونوشت صدا + few-shot) — شکست → None."""
         assert self.ai is not None
+        from peyja.runtime.verifier import redact_pii
         from peyja.vlm_bench import _encode_image_for_vlm
 
+        safe_caption, _ = redact_pii(caption_text)
+        safe_transcript, _ = redact_pii(video_transcript) if video_transcript else ("", 0)
         schema = SafeProductExtraction.model_json_schema()
-        transcript_block = (
-            f"\n\nرونوشت گفتار ویدیو:\n{video_transcript}" if video_transcript else ""
-        )
+        transcript_block = f"\n\nرونوشت گفتار ویدیو:\n{safe_transcript}" if safe_transcript else ""
         slide_note = f"\n(تعداد تصاویر پیوست‌شده: {len(image_paths)})" if image_paths else ""
         examples_block = ""
         if few_shot_examples:
@@ -1027,7 +1080,7 @@ class ExtractionPipeline:
         user_prompt = (
             f"اسکیمای JSON:\n{json.dumps(schema, ensure_ascii=False, separators=(',', ':'))}"
             f"{slide_note}{examples_block}\n\n"
-            f"کپشن:\n{caption_text or '(بدون کپشن)'}{transcript_block}"
+            f"کپشن:\n{safe_caption or '(بدون کپشن)'}{transcript_block}"
         )
         user_content: str | list[dict[str, Any]] = user_prompt
         if image_paths:
@@ -1281,6 +1334,26 @@ def hybrid_fuse_dict(
         "abstained": False,
         "products": vlm_pred.get("products") or offline_pred.get("products") or [],
     }
+
+
+def build_canonical_key(
+    *,
+    brand: str | None,
+    product_name: str | None,
+    category: str | None,
+) -> str | None:
+    """کلید تفکیک و یکتاسازی موجودیت محصول (M1 Entity Resolution) درون هر پیج.
+
+    فقط وقتی هم نام محصول مشخص و هم برند (یا دسته‌بندی مشخص + نام) داریم ساخته می‌شود تا
+    پست‌های عمومی بی‌نام هرگز اشتباه در هم ادغام نشوند.
+    """
+    br = _fold_fa((canonical_brand(brand) or brand or "").replace("\u200c", " ")).strip()
+    pn = _fold_fa((product_name or "").replace("\u200c", " ")).strip()
+    if not pn or not br:
+        return None
+    cat = _fold_fa(category or "").strip() or "any"
+    raw_key = f"{cat}|{br}|{pn}"
+    return re.sub(r"\s+", " ", raw_key)[:155]
 
 
 def _defensive_parse(text: str) -> dict[str, Any]:

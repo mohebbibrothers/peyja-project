@@ -1473,5 +1473,48 @@ def mcp_tools_cmd() -> None:
     typer.echo(json.dumps(MCP_TOOLS, ensure_ascii=False, indent=2))
 
 
+@app.command("ingest-declared")
+def ingest_declared_cmd(
+    text: str = typer.Option(..., "--text", help="لیست محصول یا رونوشت قیمت فروشنده (مسیر B)"),
+    page_id: int = typer.Option(1, "--page-id"),
+    on_hand: int | None = typer.Option(None, "--on-hand"),
+    auto_confirm: bool = typer.Option(False, "--auto-confirm"),
+) -> None:
+    """مسیر B (اعلام‌محور): ثبت مستقیم محصولات اعلامی فروشنده بدون وابستگی به API متا."""
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.ingest.declared import ingest_seller_declared
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            res = await ingest_seller_declared(
+                s,
+                page_id,
+                items_text=text,
+                default_on_hand=on_hand,
+                auto_confirm=auto_confirm,
+            )
+            await s.commit()
+            return res
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("finance")
+def finance_cmd(page_id: int = typer.Option(1, "--page-id")) -> None:
+    """خلاصه‌ی دفترکل مالی فروشنده (GMV، کارمزدها و تسویه خالص — M7)."""
+    from peyja.commerce.payments import compute_seller_finance_pnl
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            return await compute_seller_finance_pnl(s, page_id)
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()

@@ -48,6 +48,11 @@ class Page(Base):
     ig_user_id: Mapped[str | None] = mapped_column(String(32), index=True)
     source: Mapped[str] = mapped_column(String(16), default="data")  # data | official
     account_id: Mapped[str | None] = mapped_column(String(64))  # UUID پیج متصل (BoxAPI official)
+    admin_owner: Mapped[str | None] = mapped_column(String(64), index=True)  # ادمین/آژانس (B2B2C)
+    plan_tier: Mapped[str] = mapped_column(
+        String(24), default="free"
+    )  # free|basic|growth|pro|agency
+    niche: Mapped[str] = mapped_column(String(32), default="cosmetics")
     sync_cursor: Mapped[dict[str, Any] | None] = mapped_column(JSONType)  # {"next_max_id": ...}
     last_synced_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -114,6 +119,7 @@ class Product(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     page_id: Mapped[int] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), index=True)
     title_fa: Mapped[str] = mapped_column(Text)
+    canonical_key: Mapped[str | None] = mapped_column(String(160), index=True)  # کلید dedup (M1)
     category: Mapped[str | None] = mapped_column(String(64))
     attributes: Mapped[dict[str, Any] | None] = mapped_column(JSONType)  # رنگ/سایز/جنس/...
     status: Mapped[str] = mapped_column(
@@ -134,6 +140,8 @@ class Variant(Base):
         ForeignKey("products.id", ondelete="CASCADE"), index=True
     )
     sku: Mapped[str | None] = mapped_column(String(64))
+    on_hand: Mapped[int | None] = mapped_column(Integer)  # موجودی قابل‌رزرو (None = کنترل دستی)
+    version: Mapped[int] = mapped_column(Integer, default=1)  # قفل خوش‌بینانه برای تراکنش هم‌زمان
     options: Mapped[dict[str, Any] | None] = mapped_column(
         JSONType
     )  # {"سایز": "42", "رنگ": "مشکی"}

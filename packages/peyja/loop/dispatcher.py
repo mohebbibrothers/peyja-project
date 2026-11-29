@@ -27,7 +27,9 @@ from peyja.models import (
     utcnow,
 )
 
-EventKind = Literal["inbound_message", "echo_message", "comment", "action_result", "unknown"]
+EventKind = Literal[
+    "inbound_message", "echo_message", "comment", "action_result", "handoff", "unknown"
+]
 _log = logging.getLogger("peyja.dispatcher")
 
 # نشانه‌های پیام خودِ ربات برای جلوگیری از حلقه‌ی بازخوردِ بی‌نهایت روی echo
@@ -128,6 +130,20 @@ def classify_events(payload: dict[str, Any]) -> list[ClassifiedEvent]:
 
     if event_type.startswith("action."):
         return [ClassifiedEvent("action_result", account_id, raw=payload)]
+
+    if event_type in ("handoff", "business_agent.handoff", "purchase_intent", "human_requested"):
+        sender = data.get("sender") or data.get("buyer") or {}
+        ig_user = str(sender.get("id") or data.get("ig_user_id") or "") or None
+        return [
+            ClassifiedEvent(
+                kind="handoff",
+                account_id=account_id,
+                ig_user_id=ig_user,
+                text=str(data.get("summary") or data.get("text") or event_type),
+                at=_parse_ts(data.get("timestamp")),
+                raw=payload,
+            )
+        ]
 
     if event_type in (
         "messaging",

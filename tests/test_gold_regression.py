@@ -66,8 +66,15 @@ def test_gold_test_split_gates_when_holdout_exists() -> None:
 
 
 def test_gold_dataset_is_valid() -> None:
-    from peyja.evals import validate_gold
+    from peyja.evals import consistency_report, validate_gold
 
     samples = json.loads(GOLD_PATH.read_text(encoding="utf-8"))
+    b2_path = GOLD_PATH.with_name("batch2-multimodal-gold.json")
+    b2 = json.loads(b2_path.read_text(encoding="utf-8")) if b2_path.is_file() else []
     assert validate_gold(samples) == []
+    assert validate_gold(b2) == []
     assert len(samples) >= 60
+    # قانون خطای انسانی (قوانین بلانقض): تضاد متقاطع خانواده/واژه در داده‌های طلایی ممنوع است
+    cons = consistency_report(samples + b2)
+    assert cons["term_conflicts"] == [], f"تضاد واژه: {cons['term_conflicts']}"
+    assert cons["family_conflicts"] == [], f"تضاد خانواده: {cons['family_conflicts']}"

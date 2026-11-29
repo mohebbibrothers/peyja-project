@@ -17,7 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from peyja.catalog_query import query_catalog
 from peyja.commerce.channels import build_product_machine_view
-from peyja.commerce.orders import OrderError, create_order, create_reservation, serialize_order
+from peyja.commerce.orders import (
+    OrderError,
+    create_order,
+    create_reservation,
+    request_order_return,
+    serialize_order,
+)
 from peyja.commerce.trust import compute_trust_passport
 from peyja.runtime.knowledge import get_or_create_seller_policy
 from peyja.runtime.verifier import record_agent_audit
@@ -39,7 +45,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_offer",
-        "description": "دریافت نمای کامل ماشینی محصول (قیمت کانال‌آگاه، شواهد، تازگی و امتیاز اعتماد فروشنده).",
+        "description": "دریافت نمای کامل ماشینی محصول (قیمت کانال‌آگاه، شواهد، تازگی، قیمت per-agent و امتیاز اعتماد فروشنده).",
         "annotations": {"permission_tier": "P0", "effect": "read", "readOnlyHint": True},
         "inputSchema": {
             "type": "object",
@@ -48,6 +54,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "product_id": {"type": "integer"},
                 "channel": {"type": "string", "default": "mcp"},
                 "agent_id": {"type": "string"},
+                "agent_discount_pct": {"type": "number", "default": 0.0},
             },
         },
     },
@@ -105,6 +112,20 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "request_return",
+        "description": "ثبت درخواست مرجوعی یا اختلاف سفارش همراه با شواهد (P2, write).",
+        "annotations": {"permission_tier": "P2", "effect": "write", "idempotentHint": True},
+        "inputSchema": {
+            "type": "object",
+            "required": ["order_no", "reason"],
+            "properties": {
+                "order_no": {"type": "string"},
+                "reason": {"type": "string"},
+                "evidence": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
 ]
 
 _TOOL_META = {t["name"]: t["annotations"] for t in MCP_TOOLS}
@@ -152,7 +173,11 @@ async def _exec_mcp_tool(
         pol = await get_or_create_seller_policy(session, page_id)
         trust = await compute_trust_passport(session, page_id)
         view = build_product_machine_view(
-            item, policy=pol, trust=trust, channel=str(args.get("channel") or "mcp")
+            item,
+            policy=pol,
+            trust=trust,
+            channel=str(args.get("channel") or "mcp"),
+            agent_discount_pct=float(args.get("agent_discount_pct") or 0.0),
         )
         return view, page_id, "pass"
 
@@ -257,6 +282,16 @@ async def _exec_mcp_tool(
             agent_id=bot_auth["agent_id"],
             agent_initiated=True,
             idempotency_key=args.get("idempotency_key"),
+        )
+        return serialize_order(order), order.page_id, "pass"
+
+    if name == "request_return":
+        order = await request_order_return(
+            session,
+            str(args["order_no"]),
+            reason=str(args["reason"]),
+            evidence=[str(x) for x in (args.get("evidence") or [])],
+            actor=bot_auth["agent_id"],
         )
         return serialize_order(order), order.page_id, "pass"
 

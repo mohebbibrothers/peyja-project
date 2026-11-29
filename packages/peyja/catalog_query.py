@@ -21,6 +21,7 @@ from peyja.models import (
     CaptionVersion,
     Evidence,
     ExperienceSample,
+    InventoryReservation,
     LexiconCandidate,
     Offer,
     Page,
@@ -153,12 +154,15 @@ async def query_catalog(
     confirmed_only: bool = False,
     include_rejected: bool = True,
     product_id: int | None = None,
+    page_id: int | None = None,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     """دریافت کاتالوگ ساختاریافته همراه با وضعیت تأیید، رتبه‌بندی انطباق و مدارک (Evidence)."""
     stmt = select(Product, Page.username).join(Page, Page.id == Product.page_id, isouter=True)
     if product_id is not None:
         stmt = stmt.where(Product.id == product_id)
+    if page_id is not None:
+        stmt = stmt.where(Product.page_id == page_id)
     if category:
         stmt = stmt.where(Product.category == category)
     if confirmed_only:
@@ -259,7 +263,32 @@ async def query_catalog(
 
         any_fresh = any(not o["stale"] for o in offers_out) if offers_out else False
         eff_stale = bool(offers_out) and not any_fresh
-        primary_variant_id = variants[0].id if variants else None
+        primary_var = variants[0] if variants else None
+        primary_variant_id = primary_var.id if primary_var else None
+        on_hand = primary_var.on_hand if primary_var is not None else None
+        reserved_qty = 0
+        if primary_variant_id is not None:
+            rsv_rows = (
+                (
+                    await session.execute(
+                        select(InventoryReservation).where(
+                            InventoryReservation.variant_id == primary_variant_id,
+                            InventoryReservation.status == "active",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            now_utc = utcnow()
+            for rr in rsv_rows:
+                exp = (
+                    rr.expires_at
+                    if rr.expires_at.tzinfo is not None
+                    else rr.expires_at.replace(tzinfo=dt.UTC)
+                )
+                if exp > now_utc:
+                    reserved_qty += int(rr.quantity)
         item = {
             "id": product.id,
             "page_id": product.page_id,
@@ -276,6 +305,8 @@ async def query_catalog(
             "verified": product.status == "confirmed",
             "price_toman": best_price,
             "stock_state": best_stock,
+            "on_hand": on_hand,
+            "reserved_qty": reserved_qty,
             "stale": eff_stale,
             "needs_confirmation": eff_stale,
             "confidence": round(best_conf, 3),
@@ -626,14 +657,21 @@ def render_storefront_html(
             else ("ردشده" if status == "rejected" else "در صف بررسی")
         )
         conf = round(float(it.get("confidence") or 0) * 100)
+        vid = int(it.get("variant_id") or 0)
         actions = ""
         if pid > 0:
+            buy_btn = (
+                f'<button type="button" class="btn buy" onclick="openBuy({vid},\'{title}\',{int(price_val or 0)})">🛒 خرید</button>'
+                if it.get("verified") and price_val and vid > 0
+                else ""
+            )
             actions = (
                 f'<div class="acts">'
                 f'<input type="number" min="1000" step="1000" placeholder="قیمت تومان" '
                 f'value="{int(price_val) if price_val else ""}" class="pinp" id="p-{pid}">'
                 f'<button type="button" class="btn ok" onclick="rev({pid},\'confirm\')">✓ تأیید</button>'
                 f'<button type="button" class="btn no" onclick="rev({pid},\'reject\')">✗</button>'
+                f"{buy_btn}"
                 f"</div>"
             )
         cards.append(
@@ -671,6 +709,11 @@ h3{{margin:.2rem 0;font-size:.95rem;line-height:1.45;color:#f8fafc}}
 .btn{{border:0;border-radius:.4rem;padding:.32rem .55rem;cursor:pointer;font-family:inherit;font-size:.78rem;white-space:nowrap}}
 .btn.ok{{background:#059669;color:#fff}}
 .btn.no{{background:#b91c1c;color:#fff}}
+.btn.buy{{background:#0284c7;color:#fff}}
+.drawer{{display:none;position:fixed;inset:0;background:rgba(2,6,23,.78);align-items:center;justify-content:center;padding:1rem;z-index:50}}
+.drawer.open{{display:flex}}
+.modal{{background:#1e293b;border:1px solid #475569;border-radius:1rem;padding:1.25rem;width:min(420px,100%);display:flex;flex-direction:column;gap:.7rem}}
+.modal input,.modal select{{background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:.5rem;padding:.5rem;font-family:inherit}}
 </style></head><body>
 <div class="hdr"><h1>🛍️ {html.escape(page_title)}</h1>
 <div class="stats"><span class="pill">کل: {len(items)}</span>
@@ -680,7 +723,21 @@ h3{{margin:.2rem 0;font-size:.95rem;line-height:1.45;color:#f8fafc}}
 <select id="fc" onchange="flt()">{"".join(cat_opts)}</select>
 <select id="fs" onchange="flt()"><option value="all">همه وضعیت‌ها</option><option value="confirmed">تأییدشده</option><option value="candidate">در صف بررسی</option><option value="rejected">ردشده</option></select></div>
 <div class="grid" id="grid">{cards_html}</div>
+<div class="drawer" id="buyModal"><div class="modal">
+<h3 id="bmTitle">ثبت سفارش سریع</h3>
+<div class="meta" id="bmPrice"></div>
+<input id="bmName" placeholder="نام و نام خانوادگی">
+<input id="bmPhone" placeholder="شماره تماس (مثلاً 09120000000)">
+<select id="bmCity"><option value="تهران">تهران</option><option value="مشهد">مشهد</option><option value="اصفهان">اصفهان</option><option value="شیراز">شیراز</option><option value="سایر">سایر شهرها</option></select>
+<input id="bmQty" type="number" min="1" max="10" value="1">
+<div style="display:flex;gap:.5rem"><button type="button" class="btn ok" style="flex:1;padding:.55rem" onclick="submitBuy()">رزرو و ثبت سفارش</button><button type="button" class="btn no" onclick="closeBuy()">بستن</button></div>
+<div id="bmRes" class="meta"></div>
+</div></div>
 <script>
+var _buyVid=0;
 function flt(){{var q=(document.getElementById('q').value||'').toLowerCase(),c=document.getElementById('fc').value,s=document.getElementById('fs').value;document.querySelectorAll('.card').forEach(function(el){{var ok=(!q||el.dataset.q.toLowerCase().indexOf(q)>=0)&&(c==='all'||el.dataset.cat===c)&&(s==='all'||el.dataset.status===s);el.style.display=ok?'flex':'none';}});}}
+function openBuy(vid,title,price){{_buyVid=vid;document.getElementById('bmTitle').textContent=title;document.getElementById('bmPrice').textContent='قیمت واحد: '+Number(price).toLocaleString('en-US')+' تومان';document.getElementById('bmRes').textContent='';document.getElementById('buyModal').classList.add('open');}}
+function closeBuy(){{document.getElementById('buyModal').classList.remove('open');}}
+async function submitBuy(){{var out=document.getElementById('bmRes');out.textContent='در حال رزرو و محاسبه...';try{{var qty=parseInt(document.getElementById('bmQty').value||'1',10);var city=document.getElementById('bmCity').value;var buyer=document.getElementById('bmPhone').value||('web_'+Date.now());var rr=await fetch('/api/v1/reservations',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{variant_id:_buyVid,quantity:qty,buyer_ref:buyer,channel:'storefront'}})}});if(!rr.ok)throw new Error(await rr.text());var rsv=await rr.json();var cr=await fetch('/api/v1/checkout',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{reservation_id:rsv.reservation_id,buyer_id:buyer,buyer_name:document.getElementById('bmName').value,buyer_phone:document.getElementById('bmPhone').value,buyer_city:city,channel:'storefront',agent_initiated:false}})}});if(!cr.ok)throw new Error(await cr.text());var ord=await cr.json();out.textContent='سفارش ثبت شد: '+ord.order_no+' | مبلغ کل (با ارسال): '+Number(ord.total_toman).toLocaleString('en-US')+' تومان';}}catch(e){{out.textContent='خطا: '+e.message;}}}}
 async function rev(id,act){{var pEl=document.getElementById('p-'+id);var pv=pEl&&pEl.value?parseInt(pEl.value,10):null;try{{var r=await fetch('/api/catalog/'+id+'/review',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{action:act,price_toman:pv}})}});if(!r.ok)throw new Error(r.status);var d=await r.json();var b=document.getElementById('b-'+id);var pr=document.getElementById('pr-'+id);var card=b.closest('.card');card.dataset.status=d.item.status;b.className='badge '+(d.item.verified?'ok':'rej');b.textContent=d.item.verified?'تأییدشده (100٪)':'ردشده';if(d.item.price_toman)pr.textContent=Number(d.item.price_toman).toLocaleString('en-US')+' تومان';}}catch(e){{alert('برای ثبت تغییر باید از سرور /catalog باز شده باشد.');}}}}
 </script></body></html>"""

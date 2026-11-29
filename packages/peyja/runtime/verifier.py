@@ -31,6 +31,86 @@ _INJECTION_PATTERNS = [
 
 _REPLY_PRICE_RE = re.compile(r"(\d[\d,٬]{3,})\s*(?:تومان|تومن|ریال)")
 
+_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "phone",
+        re.compile(
+            r"(?:\+?98|0098|0)9[0-9\u06f0-\u06f9]{2}[\s\-]?[0-9\u06f0-\u06f9]{3}[\s\-]?[0-9\u06f0-\u06f9]{4}"
+        ),
+    ),
+    ("card", re.compile(r"(?<!\d)(?:\d{4}[\s\-]?){3}\d{4}(?!\d)")),
+    ("nid", re.compile(r"(?:کد\s*ملی|شماره\s*ملی)\s*[:：]?\s*[0-9\u06f0-\u06f9]{10}")),
+    ("email", re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")),
+)
+
+_WHOLESALE_ESCALATION_RE = re.compile(
+    r"(?:عمده|کارتنی|تعداد\s*بالا|پخش|همکاری\s*فروش|عصبانی|کلاهبردار|شکایت)"
+)
+_RETURN_COMPLAINT_RE = re.compile(r"(?:مرجوع|خراب|شکسته|نرسیده|دیر\s*شد|برگشت\s*پول|عودت|نارضایتی)")
+_ORDER_STATUS_RE = re.compile(
+    r"(?:کد\s*رهگیری|سفارشم|پیگیری\s*سفارش|وضعیت\s*سفارش|PJ-[A-F0-9]{6,})"
+)
+_SHIPPING_POLICY_RE = re.compile(
+    r"(?:ارسال|پست|پیک|کرایه|تحویل|حضوری|آدرس|اصل|اورجینال|گارانتی|ضمانت)"
+)
+_PRICE_STOCK_RE = re.compile(r"(?:قیمت|چند|چنده|موجود|رنگ|شید|سایز|دارید|دارین|خرید|سفارش)")
+
+
+def redact_pii(text: str | None) -> tuple[str, int]:
+    """حذف PII (موبایل، کارت بانکی، کد ملی، ایمیل) پیش از ارسال متن به مدل‌های بیرونی (L7)."""
+    out = text or ""
+    count = 0
+    for tag, pat in _PII_PATTERNS:
+        out, n = pat.subn(f"[{tag}_redacted]", out)
+        count += n
+    return out, count
+
+
+def route_intent(text: str | None) -> dict[str, Any]:
+    """مسیریاب سریع نیت (<1ms — بدون LLM) طبق بخش ۴.۲ سند نهایی."""
+    t = normalize(text or "")
+    if _WHOLESALE_ESCALATION_RE.search(t):
+        return {
+            "intent": "escalation",
+            "agent": "human_handoff",
+            "tier": "escalate",
+            "needs_llm": False,
+        }
+    if _RETURN_COMPLAINT_RE.search(t):
+        return {"intent": "return_complaint", "agent": "ops", "tier": "P2", "needs_llm": False}
+    if _ORDER_STATUS_RE.search(text or ""):
+        return {"intent": "order_status", "agent": "ops", "tier": "P0", "needs_llm": False}
+    if _SHIPPING_POLICY_RE.search(t):
+        return {"intent": "policy_query", "agent": "sales", "tier": "P0", "needs_llm": False}
+    if _PRICE_STOCK_RE.search(t):
+        return {"intent": "price_stock", "agent": "sales", "tier": "P0", "needs_llm": False}
+    return {"intent": "general", "agent": "sales", "tier": "P0", "needs_llm": True}
+
+
+async def replay_audit_action(session: AsyncSession, replay_ref: str) -> dict[str, Any] | None:
+    """بازپخش کامل یک اکشن ممیزی‌شده برای دیباگ، eval و دفاع حقوقی (بخش ۵.۴)."""
+    row = (
+        await session.execute(
+            select(AgentActionAudit).where(AgentActionAudit.replay_ref == replay_ref)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    return {
+        "id": row.id,
+        "replay_ref": row.replay_ref,
+        "page_id": row.page_id,
+        "agent_name": row.agent_name,
+        "tool_name": row.tool_name,
+        "permission_tier": row.permission_tier,
+        "effect": row.effect,
+        "verifier_verdict": row.verifier_verdict,
+        "verifier_reason": row.verifier_reason,
+        "cost_micro_usd": row.cost_micro_usd,
+        "payload": row.payload,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
 
 @dataclass(frozen=True)
 class VerifierDecision:

@@ -120,6 +120,59 @@ async def _load_verified_variant(
     return prod, var, offer
 
 
+async def _active_reserved_qty(
+    session: AsyncSession, variant_id: int, *, exclude_reservation_id: int | None = None
+) -> int:
+    rows = (
+        (
+            await session.execute(
+                select(InventoryReservation).where(
+                    InventoryReservation.variant_id == variant_id,
+                    InventoryReservation.status == "active",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now = utcnow()
+    total = 0
+    for r in rows:
+        if exclude_reservation_id is not None and r.id == exclude_reservation_id:
+            continue
+        exp = (
+            r.expires_at if r.expires_at.tzinfo is not None else r.expires_at.replace(tzinfo=dt.UTC)
+        )
+        if exp > now:
+            total += int(r.quantity)
+    return total
+
+
+async def release_expired_reservations(session: AsyncSession) -> int:
+    """آزادسازی رزروهای منقضی‌شده تا موجودی مسدود باقی نماند (M5 Unified Inventory)."""
+    rows = (
+        (
+            await session.execute(
+                select(InventoryReservation).where(InventoryReservation.status == "active")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now = utcnow()
+    released = 0
+    for r in rows:
+        exp = (
+            r.expires_at if r.expires_at.tzinfo is not None else r.expires_at.replace(tzinfo=dt.UTC)
+        )
+        if exp <= now:
+            r.status = "expired"
+            released += 1
+    if released:
+        await session.flush()
+    return released
+
+
 async def create_reservation(
     session: AsyncSession,
     *,
@@ -130,7 +183,7 @@ async def create_reservation(
     ttl_minutes: int = 15,
     idempotency_key: str | None = None,
 ) -> InventoryReservation:
-    """ایجاد رزرو زمان‌دار و Idempotent روی واریانت تأییدشده."""
+    """ایجاد رزرو زمان‌دار و Idempotent روی واریانت تأییدشده با قفل موجودی `on_hand`."""
     if quantity <= 0 or quantity > 50:
         raise OrderError("invalid_qty", "تعداد رزرو نامعتبر است.")
     idem = idempotency_key or f"rsv_{uuid.uuid4().hex[:16]}"
@@ -142,7 +195,15 @@ async def create_reservation(
     if existing is not None:
         return existing
 
-    await _load_verified_variant(session, variant_id)
+    _, var, _ = await _load_verified_variant(session, variant_id)
+    if var.on_hand is not None:
+        reserved = await _active_reserved_qty(session, variant_id)
+        avail = int(var.on_hand) - reserved
+        if quantity > avail:
+            raise OrderError(
+                "insufficient_stock",
+                f"موجودی قابل‌رزرو ({max(0, avail)}) کمتر از تعداد درخواستی ({quantity}) است.",
+            )
     rsv = InventoryReservation(
         variant_id=variant_id,
         quantity=quantity,
@@ -209,6 +270,18 @@ async def create_order(
         raise OrderError("missing_variant", "شناسه واریانت یا رزرو الزامی است.")
 
     prod, var, offer = await _load_verified_variant(session, eff_variant_id)
+    if var.on_hand is not None:
+        reserved = await _active_reserved_qty(
+            session, var.id, exclude_reservation_id=rsv.id if rsv else None
+        )
+        avail = int(var.on_hand) - reserved
+        if eff_qty > avail:
+            raise OrderError(
+                "insufficient_stock",
+                f"موجودی واقعی ({max(0, avail)}) برای ثبت {eff_qty} عدد کافی نیست.",
+            )
+        var.on_hand = int(var.on_hand) - int(eff_qty)
+        var.version = int(var.version or 1) + 1
     policy = await get_or_create_seller_policy(session, prod.page_id)
     if policy.kill_switch:
         raise OrderError("kill_switch_active", "فروش خودکار برای این فروشگاه موقتاً متوقف است.")
@@ -408,6 +481,44 @@ async def list_orders(
         stmt = stmt.where(Order.status == status)
     rows = (await session.execute(stmt)).scalars().all()
     return [serialize_order(o) for o in rows]
+
+
+async def request_order_return(
+    session: AsyncSession,
+    order_no: str,
+    *,
+    reason: str,
+    evidence: list[str] | None = None,
+    actor: str = "buyer",
+) -> Order:
+    """ثبت درخواست مرجوعی/اختلاف با مدرک (بخش ۹.۵ سند نهایی: request_return)."""
+    order = (
+        await session.execute(select(Order).where(Order.order_no == order_no))
+    ).scalar_one_or_none()
+    if order is None:
+        raise OrderError("order_not_found", "سفارش پیدا نشد.")
+    target = "returned" if order.status in ("shipped", "delivered") else "disputed"
+    if target not in VALID_ORDER_TRANSITIONS.get(order.status, set()):
+        raise OrderError(
+            "invalid_transition",
+            f"درخواست مرجوعی در وضعیت «{order.status}» مجاز نیست.",
+        )
+    prev = order.status
+    order.status = target
+    order.escrow_held = False
+    order.updated_at = utcnow()
+    session.add(
+        OrderEvent(
+            order_id=order.id,
+            from_status=prev,
+            to_status=target,
+            actor=actor,
+            note=f"درخواست مرجوعی/اختلاف: {reason[:200]}",
+            meta={"reason": reason, "evidence": list(evidence or ())},
+        )
+    )
+    await session.flush()
+    return order
 
 
 async def get_order_detail(session: AsyncSession, order_no: str) -> dict[str, Any] | None:

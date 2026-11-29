@@ -14,10 +14,13 @@ from peyja.commerce.orders import (
     create_reservation,
     get_order_detail,
     list_orders,
+    release_expired_reservations,
+    request_order_return,
     serialize_order,
     transition_order_status,
     verify_and_mark_paid,
 )
+from peyja.commerce.payments import create_order_payment_intent, verify_payment_callback
 from peyja.commerce.trust import compute_agent_readiness, compute_trust_passport
 from peyja.db import ensure_schema, get_session_factory
 
@@ -59,6 +62,26 @@ class TransitionReq(BaseModel):
     actor: str = "seller"
     tracking_code: str | None = None
     note: str | None = None
+
+
+class PaymentIntentReq(BaseModel):
+    callback_url: str = ""
+    zarinpal_merchant_id: str | None = None
+    sandbox: bool = True
+
+
+class PaymentCallbackReq(BaseModel):
+    order_no: str
+    authority: str
+    status: str = "OK"
+    signature: str
+    paid_amount_toman: int | None = None
+
+
+class ReturnReq(BaseModel):
+    reason: str = Field(..., min_length=2, max_length=500)
+    evidence: list[str] = Field(default_factory=list)
+    actor: str = "buyer"
 
 
 @router.post("/mcp")
@@ -221,3 +244,80 @@ async def get_agent_readiness(page_id: int) -> dict[str, Any]:
     factory = get_session_factory()
     async with factory() as session:
         return await compute_agent_readiness(session, page_id)
+
+
+@router.post("/api/v1/reservations/sweep")
+async def sweep_reservations() -> dict[str, Any]:
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        released = await release_expired_reservations(session)
+        await session.commit()
+    return {"ok": True, "released": released}
+
+
+@router.post("/api/v1/orders/{order_no}/payment-intent")
+async def post_payment_intent(order_no: str, req: PaymentIntentReq) -> dict[str, Any]:
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        try:
+            intent = await create_order_payment_intent(
+                session,
+                order_no,
+                callback_url=req.callback_url,
+                zarinpal_merchant_id=req.zarinpal_merchant_id,
+                sandbox=req.sandbox,
+            )
+            await session.commit()
+        except OrderError as err:
+            code = 404 if err.code == "order_not_found" else 400
+            raise HTTPException(
+                status_code=code, detail={"code": err.code, "message": err.message}
+            ) from None
+    return {"ok": True, "intent": intent}
+
+
+@router.post("/api/v1/payments/callback")
+async def post_payment_callback(req: PaymentCallbackReq) -> dict[str, Any]:
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        try:
+            order = await verify_payment_callback(
+                session,
+                order_no=req.order_no,
+                authority=req.authority,
+                status=req.status,
+                signature=req.signature,
+                paid_amount_toman=req.paid_amount_toman,
+            )
+            await session.commit()
+        except OrderError as err:
+            code = 404 if err.code == "order_not_found" else 400
+            raise HTTPException(
+                status_code=code, detail={"code": err.code, "message": err.message}
+            ) from None
+    return {"ok": True, "order": serialize_order(order)}
+
+
+@router.post("/api/v1/orders/{order_no}/return")
+async def post_order_return(order_no: str, req: ReturnReq) -> dict[str, Any]:
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        try:
+            order = await request_order_return(
+                session,
+                order_no,
+                reason=req.reason,
+                evidence=req.evidence,
+                actor=req.actor,
+            )
+            await session.commit()
+        except OrderError as err:
+            code = 404 if err.code == "order_not_found" else 400
+            raise HTTPException(
+                status_code=code, detail={"code": err.code, "message": err.message}
+            ) from None
+    return {"ok": True, "order": serialize_order(order)}

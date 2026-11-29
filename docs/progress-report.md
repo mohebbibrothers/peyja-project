@@ -1,6 +1,6 @@
 # 📊 گزارش وضعیت پروژه «پیجا» + نقشه‌ی راه گام‌به‌گام
 
-**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.6-dev` — برش عمودی **Supply-Side OS (`F1`–`F3` / `L3`–`L7` / `M2`–`M8`)** پیاده‌سازی و با **۱۸۰ تست (۸۰٫۹۵٪ پوشش)** سبز شد
+**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.7-dev` — تکمیل **مسیر B اعلام‌محور، یکتاسازی M1، قفل موجودی `on_hand`، درگاه IPG امضاشده + دفترکل M7، ابزار `request_return`، حذف PII پیش از LLM، خروجی کامل داده (No Lock-in)، کنسول آژانس M8، سبد خرید M2 و سپر قانون ۵** با **۱۸۴ تست (۷۹٫۷۱٪ پوشش)** و **`mypy` ۰ خطا روی ۶۰ فایل**
 
 ---
 
@@ -13,19 +13,17 @@
 **مسیر کلی و جایگاه امروز (هم‌تراز با `FINAL-PROPOSAL.md` و گیت‌های `F0`–`F4`):**
 
 ```
-[✅] F0. تحقیق بازار + طراحی ۷ لایه L0–L7 + تسلط عملی بر BoxAPI
-[✅] F1-Data. ستون فقرات داده + خودیادگیری (۴ حلقه، Batch-2 ۵۶ پست / ۷۹ اسلاید / ۳۵ نمونه چندرسانه‌ای)
-[✅] F1-F3 Slice. سیستم‌عامل عرضه (v0.6-dev):
-      L3 (Ask-Once Knowledge + Policy-as-Code) · L4 (Verifier + A0-A4 + ضد-تزریق + False Promise)
-      L5 (UCP v0.4 + JSON-LD + llms.txt + فید ترب/گوگل + قیمت کانال‌آگاه)
-      L6 (ماشین حالت سفارش قطعی + رزرو Idempotent + ضد رسید جعلی + تسویه امانی)
-      L7 (MCP JSON-RPC 2.0 + Web Bot Auth + Quota/Cost Governor)
-      M3/M4 (Trust Passport + Agent-Readiness 100-pt + Sales Recovery 24h + VoC + Owner Briefing + /dashboard)
-[🔄] F1-F2 Production Hardening:
-      جداسازی چندمستاجری RLS واقعی · آداپتر زنده‌ی درگاه زرین‌پال/شاپرک و پستکس
-      جمع‌آوری holdout کور (split=test — بچ ۳) · دیپلوی زنده‌ی cPanel/سرور با وب‌هوک زنده
-[ ] F3-M5. آداپتر همگام‌سازی زنده ترب/باسلام/ایمالز
-[ ] F4-M6. خلبان خودکار کسب‌وکار (A4 تمام‌خودمختار روی بودجه و کمپین)
+[🔄] F0. طراحی و ابزارسنجی کامل است — اما اعتبارسنجی بازار واقعی (۵–۲۰ فروشنده‌ی پایلوت پولی + کشف و انتخاب نهایی نام/نیچ) روی زمین هنوز باقی مانده است.
+[✅] F1-Data & Path A/B. ستون فقرات داده + مسیر A (رسمی/کرال، ۵۶ پست بچ ۲ / ۷۹ اسلاید) + مسیر B (اعلام‌محور صوت/متن/عکس بدون وابستگی متا) + یکتاسازی M1 (Entity Resolution)
+[✅] F1-F3 Core OS (v0.7-dev):
+      L3 (Ask-Once + Policy-as-Code) · L4 (Verifier + A0-A4 + ضد-تزریق + Intent Router + Meta Handoff)
+      L5 (UCP v0.4 + MCP با ۷ ابزار و قیمت per-agent + llms.txt + JSON-LD + فید ترب + ویترین/سبد خرید M2)
+      L6 (ماشین حالت سفارش + قفل موجودی on_hand/version + رزرو Idempotent + درگاه IPG زرین‌پال/HMAC + دفترکل M7 + request_return)
+      L7 (حذف PII پیش از LLM + Audit Replay + Data Export No-Lock-in + Agency Copilot + Quota/Cost Governor)
+[🔄] Production Hardening (گیت ورود به تولید واقعی):
+      جمع‌آوری بچ ۳ کور (split=test — فعلاً ۰ نمونه‌ی کور در CI!) · استخراج کامل صفحات ۲ تا ۸ در DB تولید
+      مهاجرت PostgreSQL + RLS چندمستاجری + Worker صف ناهمگام (Arq/Celery) + آداپتر زنده‌ی پستکس/ترب/باسلام
+[ ] F4-M6. خلبان خودکار کسب‌وکار (Cascade 4-مرحله‌ای مدل محلی، Cache معنایی، بودجه‌گذاری و کمپین خودکار A4)
 ```
 
 ---
@@ -271,10 +269,17 @@ python -m apps.cli.main doctor
 - **لایه `L5` و `L7` (`commerce/channels.py`, `agentic/mcp_server.py`, `apps/api/catalog.py`):** استانداردهای **`ucp-v0.4`**, `/.well-known/ucp`, `/.well-known/mcp`, **`POST /mcp`** (JSON-RPC 2.0 + `ping` + ۶ ابزار `P0`–`P3` + `dry_run` + **Web Bot Auth** RFC 9421 + تفکیک خطای مشروع `blocked` از قول غلط `fail`), **`/llms.txt`**, **`/feeds/products.{json,xml}`** با قیمت کانال‌آگاه (`compute_channel_price`) و **JSON-LD schema.org** روی `/catalog`.
 - **ماژول‌های `M3/M4` و کنسول فروشنده (`commerce/trust.py`, `analytics/intelligence.py`, `apps/api/seller.py`):** **پاسپورت اعتماد قابل‌حمل** (`/api/v1/trust/{page_id}`), **امتیاز آمادگی ایجنتی ۱۰۰ امتیازی** (`/api/v1/readiness/{page_id}`), **بازیابی فروش ۲۴ ساعته** (`window_state`), **استخراج صدای مشتری (VoC)**، **بریف صبحگاهی** (حداکثر ۳ تصمیم + ۱ سؤال)، کنسول RTL مستقل **`/dashboard`** و دستورهای CLI (`readiness`, `briefing`, `orders`, `mcp-tools`).
 
-### ۳) نقشه‌ی ادامه‌ی مسیر تا مقیاس (`F1`–`F4`)
-1. **سخت‌سازی تولید (`F1`–`F2`):** ایزوله‌سازی چندمستاجری RLS واقعی در PostgreSQL، آداپتر پرداخت بانکی (زرین‌پال/شاپرک) و پست/پیک (پستکس/الوپیک)، جمع‌آوری بچ ۳ کور (`split=test`) و اتصال سرور زنده به `/webhooks/boxapi`.
-2. **همگام‌سازی بازارگاه (`M5` / `F3`):** آداپترهای دوطرفه‌ی همگام‌سازی ترب، ایمالز و باسلام روی فید کانال‌آگاه فعلی.
-3. **خلبان خودکار کسب‌وکار (`M6` / `F4`):** اجرای خودمختار بودجه‌بندی، کشف قیمت پویا و کمپین‌ها تحت `A4` + `CostGovernor`.
+### ۳) به‌روزرسانی `v0.7-dev` (بستن شکاف‌های ساختاری نسبت به `FINAL-PROPOSAL.md` و `PROJECT-LAWS.md`)
+- **یکتاسازی M1 (`extract/pipeline.py` + `models.py` + `db.py`):** افزودن `canonical_key` و ادغام خودکار پست‌های تکراری یک کالا درون پیج به‌جای تکثیر محصول + مهاجرت خودکار و ایمن ستون‌های جدید SQLite/Postgres در `ensure_schema()`.
+- **مسیر B اعلام‌محور و Voice-First (`ingest/declared.py`, `POST /api/seller/ingest-declared`, `peyja ingest-declared`):** ثبت مستقیم کاتالوگ از متن چندسطری، عکس یا فایل صوتی فروشنده بدون وابستگی به API متا.
+- **قفل موجودی واقعی و پرهیز از بیش‌فروشی (`commerce/orders.py`):** ستون `on_hand` و `version` (قفل خوش‌بینانه) روی `Variant`، بررسی `on_hand - active_reserved` در رزرو و کسر اتمیک هنگام ثبت سفارش + `/api/v1/reservations/sweep` + پشتیبانی قیمت `per-agent` با محدودیت کریدوری در `get_offer`.
+- **لایه پرداخت IPG، مرجوعی MCP و دفترکل M7 (`commerce/payments.py`, `agentic/mcp_server.py`):** آداپتر `ZarinpalGateway` + امضای HMAC در `POST /api/v1/orders/{order_no}/payment-intent` و `/api/v1/payments/callback`، ابزار هفتم `request_return(evidence[])` در MCP و مسیر `/api/v1/orders/{order_no}/return`، و گزارش سود و کارمزد خالص `/api/seller/finance`.
+- **حفاظت حریم خصوصی، پاسخ‌گویی، خروج آزاد و آژانس (`runtime/verifier.py`, `loop/dispatcher.py`, `apps/api/seller.py`):** `redact_pii` پیش از ارسال متن به LLM، مسیریاب نیت `<1ms` (`route_intent`)، طبقه‌بندی رویداد `handoff` از Meta Business Agent، بازپخش کامل ممیزی `/api/seller/audit/{replay_ref}`، خروجی کامل بدون قفل‌شدگی `/api/seller/export`، نمای آژانس `/api/agency/overview` و سبد خرید/ثبت سفارش تعاملی در `/catalog` (`M2`).
+
+### ۴) نقشه‌ی ادامه‌ی مسیر تا مقیاس (`F0`–`F4`)
+1. **گیت حقیقت و عملیات میدانی (`F0` + `F1`):** تست و اعتبارسنجی میدانی با ۵ فروشنده‌ی واقعی (مسیر B)، جمع‌آوری و قفل بچ ۳ کاملاً کور (`split="test"`) و اجرای پایپ‌لاین روی صفحات ۲ تا ۸ آرشیوشده در `data/app.db`.
+2. **سخت‌سازی مقیاس (`F1`–`F2`):** PostgreSQL + RLS چندمستاجری + Alembic + Worker ناهمگام (Arq/Celery) + آداپتر زنده‌ی پستکس/تیپاکس + صف آفلاین/تاب‌آوری قطعی اینترنت (`§15`).
+3. **توزیع زنده و کارخانه ایجنتی (`F3`–`F4`):** آداپتر دوطرفه‌ی ترب/باسلام/تلگرام (`M5`), Cascade ۴-مرحله‌ای مدل محلی (`Qwen 35B` + Cache معنایی + SLM) و ۴ لایه Eval پیوسته در CI.
 
 ---
 

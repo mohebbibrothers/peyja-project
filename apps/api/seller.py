@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -17,8 +18,19 @@ from peyja.analytics.intelligence import (
 )
 from peyja.catalog_query import get_learning_stats
 from peyja.commerce.orders import list_orders
+from peyja.commerce.payments import compute_seller_finance_pnl
 from peyja.db import ensure_schema, get_session_factory
-from peyja.models import Page
+from peyja.ingest.declared import ingest_seller_declared
+from peyja.models import (
+    AgentActionAudit,
+    Evidence,
+    KnowledgeRequest,
+    Offer,
+    Order,
+    Page,
+    Product,
+    Variant,
+)
 from peyja.runtime.governor import evaluate_cost_governor, evaluate_quota_budget
 from peyja.runtime.knowledge import (
     answer_knowledge_request,
@@ -26,7 +38,10 @@ from peyja.runtime.knowledge import (
     list_knowledge_queue,
     update_seller_policy,
 )
-from peyja.runtime.verifier import check_and_enforce_false_promise_guard
+from peyja.runtime.verifier import (
+    check_and_enforce_false_promise_guard,
+    replay_audit_action,
+)
 
 router = APIRouter(tags=["seller"])
 
@@ -52,6 +67,15 @@ class KnowledgeAnswerReq(BaseModel):
     answer_text: str = Field(..., min_length=1, max_length=1000)
     price_toman: int | None = Field(default=None, ge=1000, le=5_000_000_000)
     reviewer: str = "seller"
+
+
+class DeclaredIngestReq(BaseModel):
+    page_id: int = 1
+    items_text: str | None = None
+    audio_path: str | None = None
+    default_on_hand: int | None = Field(default=None, ge=0, le=100_000)
+    auto_confirm: bool = False
+    reviewer: str = "seller_declared"
 
 
 async def _default_page_id(session: Any, page_id: int | None) -> int:
@@ -288,6 +312,212 @@ async function toggleKS(en){{await fetch('/api/seller/kill-switch',{{method:'POS
 async function ansGap(id){{const txt=document.getElementById('ka-'+id).value.trim();if(!txt)return;
 await fetch('/api/seller/knowledge/'+id+'/answer',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{answer_text:txt}})}});location.reload();}}
 </script></body></html>"""
+
+
+@router.post("/api/seller/ingest-declared")
+async def post_ingest_declared(req: DeclaredIngestReq) -> dict[str, Any]:
+    """مسیر B (اعلام‌محور + ادمین صوتی): ثبت مستقیم کاتالوگ از متن/ویس فروشنده بدون وابستگی متا."""
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        res = await ingest_seller_declared(
+            session,
+            req.page_id,
+            items_text=req.items_text,
+            audio_path=Path(req.audio_path) if req.audio_path else None,
+            default_on_hand=req.default_on_hand,
+            auto_confirm=req.auto_confirm,
+            reviewer=req.reviewer,
+        )
+        await session.commit()
+    return {"ok": True, **res}
+
+
+@router.get("/api/seller/finance")
+async def get_seller_finance(page_id: int | None = Query(default=None)) -> dict[str, Any]:
+    """دفترکل مالی فروشنده (M7 Finance — GMV، کارمزد کانال/درگاه و تسویه‌ی خالص)."""
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        pid = await _default_page_id(session, page_id)
+        return await compute_seller_finance_pnl(session, pid)
+
+
+@router.get("/api/seller/export")
+async def export_seller_data(page_id: int | None = Query(default=None)) -> dict[str, Any]:
+    """خروجی کامل داده‌های فروشنده بدون قفل‌شدگی (No Data Lock-in — بخش ۱۲.۳ سند نهایی)."""
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        pid = await _default_page_id(session, page_id)
+        page = (await session.execute(select(Page).where(Page.id == pid))).scalar_one_or_none()
+        prods = (
+            (await session.execute(select(Product).where(Product.page_id == pid))).scalars().all()
+        )
+        prod_ids = [p.id for p in prods]
+        variants = (
+            (await session.execute(select(Variant).where(Variant.product_id.in_(prod_ids))))
+            .scalars()
+            .all()
+            if prod_ids
+            else []
+        )
+        var_ids = [v.id for v in variants]
+        offers = (
+            (await session.execute(select(Offer).where(Offer.variant_id.in_(var_ids))))
+            .scalars()
+            .all()
+            if var_ids
+            else []
+        )
+        evs = (
+            (await session.execute(select(Evidence).where(Evidence.product_id.in_(prod_ids))))
+            .scalars()
+            .all()
+            if prod_ids
+            else []
+        )
+        pol = await get_or_create_seller_policy(session, pid)
+        gaps = (
+            (await session.execute(select(KnowledgeRequest).where(KnowledgeRequest.page_id == pid)))
+            .scalars()
+            .all()
+        )
+        orders = (await session.execute(select(Order).where(Order.page_id == pid))).scalars().all()
+        audits = (
+            (
+                await session.execute(
+                    select(AgentActionAudit).where(AgentActionAudit.page_id == pid).limit(500)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        await session.commit()
+    return {
+        "schema_version": "peyja-export-v1",
+        "page": {
+            "id": page.id,
+            "username": page.username,
+            "account_id": page.account_id,
+            "plan_tier": page.plan_tier,
+            "niche": page.niche,
+        }
+        if page
+        else {"id": pid},
+        "policy": {
+            "autonomy_level": pol.autonomy_level,
+            "kill_switch": pol.kill_switch,
+            "shipping_tehran_toman": pol.shipping_tehran_toman,
+            "shipping_other_toman": pol.shipping_other_toman,
+            "return_window_days": pol.return_window_days,
+            "max_discount_pct": pol.max_discount_pct,
+            "policies_json": pol.policies_json,
+        },
+        "products": [
+            {
+                "id": p.id,
+                "title_fa": p.title_fa,
+                "canonical_key": p.canonical_key,
+                "category": p.category,
+                "status": p.status,
+                "attributes": p.attributes,
+            }
+            for p in prods
+        ],
+        "variants": [
+            {
+                "id": v.id,
+                "product_id": v.product_id,
+                "on_hand": v.on_hand,
+                "version": v.version,
+            }
+            for v in variants
+        ],
+        "offers": [
+            {
+                "id": o.id,
+                "variant_id": o.variant_id,
+                "price_minor": o.price_minor,
+                "stock_state": o.stock_state,
+                "stale": o.stale,
+            }
+            for o in offers
+        ],
+        "evidence": [
+            {
+                "id": e.id,
+                "product_id": e.product_id,
+                "source_type": e.source_type,
+                "source_id": e.source_id,
+                "method": e.method,
+                "confidence": e.confidence,
+                "verified_by": e.verified_by,
+            }
+            for e in evs
+        ],
+        "knowledge_requests": [
+            {"id": g.id, "topic": g.topic, "question_fa": g.question_fa, "status": g.status}
+            for g in gaps
+        ],
+        "orders": [
+            {"order_no": o.order_no, "status": o.status, "total_toman": o.total_toman}
+            for o in orders
+        ],
+        "audits": [
+            {
+                "replay_ref": a.replay_ref,
+                "tool_name": a.tool_name,
+                "verdict": a.verifier_verdict,
+            }
+            for a in audits
+        ],
+    }
+
+
+@router.get("/api/seller/audit/{replay_ref}")
+async def get_audit_replay(replay_ref: str) -> dict[str, Any]:
+    """بازپخش کامل یک تصمیم/اکشن ایجنتی با شناسه `replay_ref` (بخش ۵.۴)."""
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        rec = await replay_audit_action(session, replay_ref)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="رکورد ممیزی پیدا نشد")
+    return rec
+
+
+@router.get("/api/agency/overview")
+async def get_agency_overview(admin_owner: str | None = Query(default=None)) -> dict[str, Any]:
+    """نمای یکپارچه ادمین/آژانس برای مدیریت چند پیج هم‌زمان (M8 Admin Copilot — ۱ ادمین = ۲۰ پیج)."""
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        stmt = select(Page).order_by(Page.id.asc())
+        if admin_owner:
+            stmt = stmt.where(Page.admin_owner == admin_owner)
+        pages = (await session.execute(stmt)).scalars().all()
+        summaries: list[dict[str, Any]] = []
+        for pg in pages:
+            br = await build_owner_briefing(session, pg.id)
+            summaries.append(
+                {
+                    "page_id": pg.id,
+                    "username": pg.username,
+                    "plan_tier": pg.plan_tier,
+                    "autonomy_level": br["autonomy_level"],
+                    "kill_switch": br["kill_switch"],
+                    "kpis": br["kpis"],
+                }
+            )
+        await session.commit()
+    return {
+        "admin_owner": admin_owner or "all",
+        "managed_pages": len(summaries),
+        "total_aico_count": sum(s["kpis"]["aico_count"] for s in summaries),
+        "total_recoverable_toman": sum(s["kpis"]["revenue_recovered_toman"] for s in summaries),
+        "pages": summaries,
+    }
 
 
 @router.get("/dashboard", response_class=HTMLResponse)
