@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from peyja.extract.catalog import canonical_brand, fold
+from peyja.extract.catalog import canonical_brand, find_brand, fold
 from peyja.models import Evidence, Offer, Page, Product, Variant, utcnow
 
 _QUERY_STOP = {
@@ -46,15 +46,77 @@ _QUERY_STOP = {
     "شما",
 }
 
+_QUERY_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "ضدافتاب": ("ضد افتاب",),
+    "ضدآفتاب": ("ضد افتاب",),
+    "رژلب": ("رژ لب",),
+    "خطچشم": ("خط چشم",),
+    "بادی": ("اسپری", "بادی اسپلش"),
+    "اسپری": ("بادی اسپلش",),
+    "ادوکلن": ("ادکلن", "عطر"),
+    "پرفیوم": ("ادوپرفیوم", "عطر"),
+}
 
-def _token_hits(token: str, searchable: str) -> bool:
-    """تطبیق مرزداری‌شده از دو طرف برای توکن جستجو («استی» داخل «استیکی» نمی‌خورد)."""
-    return bool(
-        re.search(
-            rf"(?<![a-z\u0600-\u06ff]){re.escape(token)}(?:هایی|های|ها|ی|ه)?(?![a-z\u0600-\u06ff])",
+
+def _levenshtein_le1(a: str, b: str) -> bool:
+    """بررسی سریع فاصله‌ی ویرایشی ≤ ۱ برای تحمل غلط املایی مشتری (C10)."""
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1 or min(la, lb) < 4:
+        return False
+    if la == lb:
+        diffs = sum(1 for x, y in zip(a, b, strict=True) if x != y)
+        return diffs <= 1
+    shorter, longer = (a, b) if la < lb else (b, a)
+    i = j = diffs = 0
+    while i < len(shorter) and j < len(longer):
+        if shorter[i] == longer[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            j += 1
+    return True
+
+
+def _token_hits(token: str, searchable: str) -> float:
+    """تطبیق مرزداری‌شده با امتیاز (۱٫۰ دقیق / ۰٫۸ مترادف / ۰٫۶۵ غلط تایپی فاصله-۱)."""
+    if re.search(
+        rf"(?<![a-z\u0600-\u06ff]){re.escape(token)}(?:هایی|های|ها|ی|ه)?(?![a-z\u0600-\u06ff])",
+        searchable,
+    ):
+        return 1.0
+    for syn in _QUERY_SYNONYMS.get(token, ()):
+        if re.search(
+            rf"(?<![a-z\u0600-\u06ff]){re.escape(fold(syn))}(?:هایی|های|ها|ی|ه)?(?![a-z\u0600-\u06ff])",
             searchable,
-        )
-    )
+        ):
+            return 0.85
+    if len(token) >= 4:
+        words = [w for w in re.split(r"\s+", searchable) if len(w) >= 4]
+        if any(_levenshtein_le1(token, w) for w in words):
+            return 0.65
+    return 0.0
+
+
+def _extract_query_brand(q: str) -> str | None:
+    """استخراج برند حتی از درون جمله‌ی گفتگویی مثل «ضدآفتاب گارنیر دارید؟»."""
+    if not q:
+        return None
+    direct = find_brand(q)
+    if direct:
+        return direct
+    toks = [t for t in re.split(r"\s+", fold(q)) if len(t) >= 2 and t not in _QUERY_STOP]
+    for size in (2, 1):
+        for i in range(len(toks) - size + 1):
+            span = " ".join(toks[i : i + size])
+            cb = canonical_brand(span)
+            if cb != span:
+                return cb
+    return None
 
 
 async def query_catalog(
@@ -78,10 +140,10 @@ async def query_catalog(
 
     rows = (await session.execute(stmt)).all()
     q_norm = fold(q).strip()
-    q_brand = canonical_brand(q) if q else None
+    q_brand = _extract_query_brand(q) if q else None
     q_tokens = [t for t in re.split(r"\s+", q_norm) if len(t) >= 2 and t not in _QUERY_STOP]
 
-    scored_items: list[tuple[tuple[int, int, int, float, int], dict[str, Any]]] = []
+    scored_items: list[tuple[tuple[float, int, int, float, int], dict[str, Any]]] = []
     for product, username in rows:
         attrs = dict(product.attributes or {})
         searchable = fold(
@@ -93,16 +155,23 @@ async def query_catalog(
                     attrs.get("brand"),
                     product.category,
                     " ".join(attrs.get("colors") or []),
+                    " ".join(attrs.get("shades") or []),
                 )
             )
         )
+        prod_brand = str(attrs.get("brand") or "")
         brand_hit = bool(
-            q_brand and attrs.get("brand") and fold(str(attrs.get("brand") or "")) == fold(q_brand)
+            q_brand
+            and prod_brand
+            and (
+                fold(prod_brand) == fold(q_brand)
+                or fold(canonical_brand(prod_brand) or "") == fold(q_brand)
+            )
         )
-        tok_hits = sum(1 for tok in q_tokens if _token_hits(tok, searchable))
-        if q_tokens and not brand_hit and tok_hits == 0:
+        tok_score = sum(_token_hits(tok, searchable) for tok in q_tokens)
+        if q_tokens and not brand_hit and tok_score == 0:
             continue
-        match_score = (2 if brand_hit else 0) + tok_hits
+        match_score = (2.0 if brand_hit else 0.0) + tok_score
 
         variants = (
             (await session.execute(select(Variant).where(Variant.product_id == product.id)))
@@ -273,6 +342,13 @@ async def answer_product_query(session: AsyncSession, query_text: str) -> dict[s
     name = top["title_fa"] or top["product_name"] or "محصول"
     if top["verified"] and top["price_toman"]:
         reply = f"سلام 🌸 درباره‌ی «{name}»: قیمت تأییدشده‌ی ثبت‌شده {top['price_toman']:,} تومان است."
+        extras = [
+            f"«{m['title_fa'] or m['product_name']}» ({m['price_toman']:,} تومان)"
+            for m in matches[1:3]
+            if m.get("verified") and m.get("price_toman") and m.get("id") != top.get("id")
+        ]
+        if extras:
+            reply += " گزینه‌های مشابه موجود: " + " و ".join(extras) + "."
     elif top["stock_state"] == "on_request":
         reply = (
             f"سلام 🌸 برای «{name}» قیمت به‌صورت استعلامی ثبت شده؛ "

@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 from collections import Counter
@@ -36,6 +35,7 @@ from peyja.extract.schema import SafeProductExtraction, route_by_confidence
 from peyja.models import (
     CaptionVersion,
     Evidence,
+    ExperienceSample,
     ExtractionRun,
     MediaFile,
     Offer,
@@ -381,17 +381,29 @@ class ExtractionPipeline:
         regex_price = signals.prices.current
         old_price = signals.prices.old
 
-        # ── ترکیب سیگنال‌ها: regex پرقدرت ← VLM معنایی (+ تصویر در دسترس) ─────
+        # ── ترکیب سیگنال‌ها: regex پرقدرت ← چندوجهی (کاروسل/ویدیو) + VLM معنایی ─
         vlm_raw: SafeProductExtraction | None = None
         vlm: SafeProductExtraction | None = None
         vlm_calls = 0
+        image_paths: list[Path] = []
+        video_transcript: str | None = None
+        if self.ai is not None:
+            image_paths, video_transcript = await self._collect_multimodal_inputs(item.id)
         need_vlm = self.ai is not None and (
-            regex_price is None or regex_price.confidence < self.settings.extract_confidence_tau
+            regex_price is None
+            or regex_price.confidence < self.settings.extract_confidence_tau
+            or len(image_paths) >= 3
+            or bool(video_transcript)
         )
         if need_vlm:
             vlm_calls = 1
-            image_paths = await self._local_image_paths(item.id)
-            vlm_raw = await self._vlm_extract_raw(caption_text, image_paths=image_paths)
+            few_shots = await self._load_few_shot_examples(caption_text, k=2)
+            vlm_raw = await self._vlm_extract_raw(
+                caption_text,
+                image_paths=image_paths,
+                video_transcript=video_transcript,
+                few_shot_examples=few_shots,
+            )
             if vlm_raw is not None and vlm_raw.extraction_successful:
                 vlm = vlm_raw
 
@@ -608,6 +620,38 @@ class ExtractionPipeline:
                         confidence=spec["old_conf"],
                     )
                 )
+        # حلقه‌ی خودیادگیریِ بسته‌حلقه (قانون ۵): اگر regex و VLM مستقل هم‌رأی باشند، تجربه در dev ثبت می‌شود
+        if (
+            vlm is not None
+            and vlm.extraction_successful
+            and regex_price is not None
+            and regex_price.value_toman
+            and vlm.price_toman
+            and abs(regex_price.value_toman - vlm.price_toman) / max(regex_price.value_toman, 1)
+            <= 0.02
+            and offline_cat is not None
+            and offline_cat == category
+            and vlm.confidence >= 0.88
+            and caption_text.strip()
+        ):
+            self.session.add(
+                ExperienceSample(
+                    source="dual_consensus",
+                    split="dev",
+                    account_id=str(page_id),
+                    product_id=None,
+                    caption_text=caption_text,
+                    category=category,
+                    truth={
+                        "category": category,
+                        "brand": brand,
+                        "product_name": single_name,
+                        "price_toman": regex_price.value_toman,
+                        "stock_state": stock_state,
+                    },
+                    confidence=round(min(vlm.confidence, regex_price.confidence), 3),
+                )
+            )
         return stats
 
     # ── کمکی‌ها ──────────────────────────────────────────────────────────────
@@ -654,6 +698,27 @@ class ExtractionPipeline:
             final_name = f"محصول {series}"
         else:
             final_name = _derive_title(caption_text)
+        folded_cap = _fold_fa((caption_text or "").replace("\u200c", " "))
+        if price:
+            stock_state = "in_stock"
+        elif re.search(r"(?:ناموجود|اتمام\s*موجودی|تمام\s*شد)", folded_cap):
+            stock_state = "out_of_stock"
+        elif signals.prices.on_request:
+            stock_state = "on_request"
+        elif re.search(
+            r"(?:^|\s)موجود(?:ه|ن|ند|است|شد)?(?:\s|$)|شارژ\s*شد",
+            folded_cap,
+        ):
+            stock_state = "in_stock"
+        else:
+            stock_state = "unknown"
+
+        eff_conf = conf
+        if price is None and eff_conf == 0.0:
+            if cat is not None and (raw_brand or raw_name):
+                eff_conf = 0.62
+            elif cat is not None:
+                eff_conf = 0.48
         return {
             "price_toman": price,
             "old_price_toman": (signals.prices.old.value_toman if signals.prices.old else None),
@@ -663,12 +728,10 @@ class ExtractionPipeline:
             "colors": signals.colors,
             "shades": signals.shades,
             "sizes": signals.sizes,
-            "stock_state": (
-                "in_stock" if price else ("on_request" if signals.prices.on_request else "unknown")
-            ),
-            "confidence": conf,
+            "stock_state": stock_state,
+            "confidence": eff_conf,
             "method": method,
-            "route": route_by_confidence(conf, get_settings().extract_review_floor),
+            "route": route_by_confidence(eff_conf, get_settings().extract_review_floor),
         }
 
     @staticmethod
@@ -817,8 +880,13 @@ class ExtractionPipeline:
             )
         )
 
-    # ── استخراج ساخت‌یافته‌ی VLM با retry هوشمند (+ چندوجهی تصویر در دسترس) ───
+    # ── استخراج ساخت‌یافته‌ی VLM با retry هوشمند (+ کاروسل ۸اسلایده / ویدیو / few-shot) ─
     async def _local_image_paths(self, raw_item_id: int) -> list[Path]:
+        imgs, _transcript = await self._collect_multimodal_inputs(raw_item_id)
+        return imgs
+
+    async def _collect_multimodal_inputs(self, raw_item_id: int) -> tuple[list[Path], str | None]:
+        """جمع‌آوری و نمونه‌برداری یکنواخت تا ۸ اسلاید کاروسل + فریم تغییر صحنه و ASR ویدیو."""
         rows = (
             (
                 await self.session.execute(
@@ -828,38 +896,114 @@ class ExtractionPipeline:
             .scalars()
             .all()
         )
-        out: list[Path] = []
+        img_candidates: list[Path] = []
+        vid_candidates: list[Path] = []
         for mf in rows:
             p = Path(mf.local_path)
-            if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"} and p.is_file():
-                try:
-                    if p.stat().st_size <= 4 * 1024 * 1024:
-                        out.append(p)
-                except OSError:
-                    continue
-            if len(out) >= 2:
-                break
-        return out
+            if not p.is_file():
+                continue
+            ext = p.suffix.lower()
+            try:
+                if (
+                    ext in {".jpg", ".jpeg", ".png", ".webp"}
+                    and p.stat().st_size <= 8 * 1024 * 1024
+                ):
+                    img_candidates.append(p)
+                elif ext in {".mp4", ".mov", ".webm", ".m4v"}:
+                    vid_candidates.append(p)
+            except OSError:
+                continue
+
+        transcript_parts: list[str] = []
+        if vid_candidates:
+            from peyja.ingest.video import process_video_item
+
+            for vp in vid_candidates[:2]:
+                vres = await process_video_item(vp, vp.parent / f"{vp.stem}_frames", max_frames=6)
+                for kf in vres.get("keyframes") or []:
+                    if kf not in img_candidates:
+                        img_candidates.append(kf)
+                if vres.get("transcript"):
+                    transcript_parts.append(str(vres["transcript"]))
+
+        if len(img_candidates) > 8:
+            step = (len(img_candidates) - 1) / 7
+            img_candidates = [img_candidates[round(i * step)] for i in range(8)]
+
+        transcript = "\n".join(transcript_parts).strip() or None
+        return img_candidates, transcript
+
+    async def _load_few_shot_examples(
+        self, caption_text: str, *, k: int = 2
+    ) -> list[dict[str, Any]]:
+        """بارگذاری پویا از `experience_samples` (فقط `split=dev` — هرگز `split=test`)."""
+        try:
+            rows = (
+                (
+                    await self.session.execute(
+                        select(ExperienceSample)
+                        .where(ExperienceSample.split != "test")
+                        .order_by(ExperienceSample.id.desc())
+                        .limit(50)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not rows:
+                return []
+            from peyja.learn.engine import retrieve_few_shot_examples
+
+            exps = [
+                {
+                    "split": r.split,
+                    "caption_text": r.caption_text,
+                    "category": r.category,
+                    "truth": r.truth,
+                }
+                for r in rows
+            ]
+            return retrieve_few_shot_examples(caption_text, exps, k=k)
+        except Exception:
+            return []
 
     async def _vlm_extract_raw(
-        self, caption_text: str, image_paths: list[Path] | None = None
+        self,
+        caption_text: str,
+        image_paths: list[Path] | None = None,
+        *,
+        video_transcript: str | None = None,
+        few_shot_examples: list[dict[str, Any]] | None = None,
     ) -> SafeProductExtraction | None:
-        """پاسخ کامل VLM (متن + تصویر محلی در دسترس) — خطای فنی یا شکست پارس → None."""
+        """پاسخ کامل VLM (متن + اسلایدها/فریم‌ها + رونوشت صدا + few-shot) — شکست → None."""
         assert self.ai is not None
+        from peyja.vlm_bench import _encode_image_for_vlm
+
         schema = SafeProductExtraction.model_json_schema()
+        transcript_block = (
+            f"\n\nرونوشت گفتار ویدیو:\n{video_transcript}" if video_transcript else ""
+        )
+        slide_note = f"\n(تعداد تصاویر پیوست‌شده: {len(image_paths)})" if image_paths else ""
+        examples_block = ""
+        if few_shot_examples:
+            ex_lines = [
+                f"- کپشن نمونه: {str(ex.get('caption_text') or '')[:160]}\n"
+                f"  خروجی تاییدشده: {json.dumps(ex.get('truth') or {}, ensure_ascii=False)}"
+                for ex in few_shot_examples[:2]
+            ]
+            examples_block = (
+                "\n\nنمونه‌های مشابه تاییدشده (فقط برای الگوگیری ساختاری):\n" + "\n".join(ex_lines)
+            )
         user_prompt = (
-            f"اسکیمای JSON:\n{json.dumps(schema, ensure_ascii=False, separators=(',', ':'))}\n\n"
-            f"کپشن:\n{caption_text or '(بدون کپشن)'}"
+            f"اسکیمای JSON:\n{json.dumps(schema, ensure_ascii=False, separators=(',', ':'))}"
+            f"{slide_note}{examples_block}\n\n"
+            f"کپشن:\n{caption_text or '(بدون کپشن)'}{transcript_block}"
         )
         user_content: str | list[dict[str, Any]] = user_prompt
         if image_paths:
             parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
             for img in image_paths:
-                ext = img.suffix.lstrip(".").lower() or "jpg"
-                mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "webp": "webp"}.get(
-                    ext, "jpeg"
-                )
-                b64 = base64.b64encode(img.read_bytes()).decode()
+                mime, b64 = _encode_image_for_vlm(img, max_edge_px=1024)
                 parts.append(
                     {"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64}"}}
                 )
@@ -1211,7 +1355,10 @@ def is_non_product_post(caption: str | None, *, has_price: bool = False) -> bool
     if not has_body_entity:
         if body_is_balanced_mixed(caption):
             return True
-        if re.search(r"حمایت\s*کنید", body_folded) and not _SHOP_ORDER_CUE_RE.search(body_folded):
+        if re.search(
+            r"(?:حمایت\s*(?:کوچیک|کنید)|دیده\s*شدن\s*(?:یه|یک)?\s*پیج|پیازای\s*خیانت|زشت\s*و\s*بد\s*بو)",
+            body_folded,
+        ) and not _SHOP_ORDER_CUE_RE.search(body_folded):
             return True
         if re.search(r"پوست\s+این\s+دخترا|عشق\s*ابدی", folded):
             return True

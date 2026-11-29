@@ -20,7 +20,49 @@ from dataclasses import dataclass, field
 _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 _PERSIAN_LATIN_LETTER = r"[A-Za-z\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc\u06c0-\u06d3]"
-_UNIT_WORDS = rf"(?:(?:تومان|تومن|توم)ه?(?!{_PERSIAN_LATIN_LETTER})|ت(?!{_PERSIAN_LATIN_LETTER})|tmn|toman|IRT|IRR|(?<![A-Za-z])t(?![A-Za-z0-9\-]))"
+_UNIT_WORDS = rf"(?:(?:تومان|تومن|توم)ه?(?!{_PERSIAN_LATIN_LETTER})|ریال(?!{_PERSIAN_LATIN_LETTER})|ت(?!{_PERSIAN_LATIN_LETTER})|tmn|toman|IRT|IRR|(?<![A-Za-z])t(?![A-Za-z0-9\-]))"
+
+_SPOKEN_ONES: dict[str, int] = {
+    "یک": 1,
+    "یه": 1,
+    "دو": 2,
+    "سه": 3,
+    "چهار": 4,
+    "چار": 4,
+    "پنج": 5,
+    "شش": 6,
+    "شیش": 6,
+    "هفت": 7,
+    "هشت": 8,
+    "نه": 9,
+}
+_SPOKEN_HUNDREDS: dict[str, int] = {
+    "صد": 100,
+    "یکصد": 100,
+    "دویست": 200,
+    "سیصد": 300,
+    "چهارصد": 400,
+    "چارصد": 400,
+    "پانصد": 500,
+    "پونصد": 500,
+    "ششصد": 600,
+    "شیشصد": 600,
+    "هفتصد": 700,
+    "هفصد": 700,
+    "هشتصد": 800,
+    "نهصد": 900,
+}
+_SPOKEN_TENS_ADD: dict[str, int] = {
+    "ده": 10,
+    "بیست": 20,
+    "سی": 30,
+    "چهل": 40,
+    "پنجاه": 50,
+    "شصت": 60,
+    "هفتاد": 70,
+    "هشتاد": 80,
+    "نود": 90,
+}
 _SPEC_UNIT_AFTER_RE = re.compile(
     r"^\s*(?:mil|ml|gr|g|cc|kg|گرم|میل|میلی|لیتر|تایی|عددی|درصد|%|ساعته|ساعت|روزه|تومنی|تومانی)\b",
     re.IGNORECASE,
@@ -138,6 +180,8 @@ PRICE_ON_REQUEST_PATTERNS = [
         r"تماس\s*بگیر",
         r"پیوی|دایرکت|دایرکت\s*بدید|دایرکت\s*بزنید|پیام\s*بدید",
         r"قیمت\s*در\s*دایرکت",
+        r"(?:کلمه|واژه).{0,24}کامنت\s*کن",
+        r"(?:قیمت|استعلام|اطلاع).{0,32}کامنت\s*کن(?:ید)?",
         r"خاصیت\s*نداره",
     )
 ]
@@ -359,6 +403,7 @@ def parse_price_fa(text: str) -> PriceParseResult:
         if _is_non_price_span(t, m.start(), m.end(), m.group(0), has_unit=True, num_val=num):
             continue
         unit = m.group("unit")
+        is_rial = bool(re.search(r"(?:ریال|IRR)\b", m.group(0), re.IGNORECASE))
         if unit in ("میلیون", "میل"):
             val = num * 1_000_000
         elif unit == "میلیارد":
@@ -369,11 +414,64 @@ def parse_price_fa(text: str) -> PriceParseResult:
             val = num  # «۲٬۵۰۰٬۰۰۰ تومان» — عدد بزرگ خودش تومان است
         else:
             val = num * 1_000  # «۴۸۰ تومان» در فارکس فروشندگان = ۴۸۰ هزار
+        if is_rial and val >= 10_000:
+            val //= 10
         kind = "current"
-        note = "با واحد صریح"
+        note = "تبدیل ریال به تومان (÷۱۰)" if is_rial else "با واحد صریح"
         if old_ctx_end is not None and 0 <= m.start() - old_ctx_end <= 15:
             kind, note = "old", "قیمت قبل/قدیم (بافتِ صریح)"
         candidates.append(PriceCandidate(val, m.group(0), kind, 0.9, [note]))
+
+    # اعداد گفتاری فارسی (C8): «پونصد تومن»، «شیش و نیم میلیون»، «سه و هشتصد»، «دویست و پنجاه تومن»
+    ones_pat = "|".join(_SPOKEN_ONES)
+    hun_pat = "|".join(_SPOKEN_HUNDREDS)
+    tens_pat = "|".join(_SPOKEN_TENS_ADD)
+    if not candidates or all(c.kind != "current" for c in candidates):
+        # ۱) «یک/دو/شیش/۲ و نیم (میلیون)» یا «سه و هشتصد»
+        for m in re.finditer(
+            rf"(?<![\w\u0600-\u06ff])(?P<whole>\d{{1,2}}|{ones_pat})\s*و\s*"
+            rf"(?P<part>نیم|{hun_pat})(?:\s*(?P<scale>میلیون|تومان|تومن))?(?![\w\u0600-\u06ff])",
+            t,
+        ):
+            before_sp = t[max(0, m.start() - 20) : m.start()]
+            has_price_ctx = bool(
+                m.group("scale") or re.search(r"(?:قیمت|فقط|شد|حدود|حوالی)\s*[:=]?\s*$", before_sp)
+            )
+            if not has_price_ctx:
+                continue
+            w_raw = m.group("whole")
+            whole_v = int(w_raw) if w_raw.isdigit() else _SPOKEN_ONES[w_raw]
+            part_v = (
+                500_000 if m.group("part") == "نیم" else _SPOKEN_HUNDREDS[m.group("part")] * 1_000
+            )
+            val = whole_v * 1_000_000 + part_v
+            candidates.append(
+                PriceCandidate(val, m.group(0), "current", 0.88, ["فرم گفتاری میلیونی"])
+            )
+
+        # ۲) «پونصد هزار تومان»، «دویست و پنجاه تومن»، «قیمتش سیصد»
+        for m in re.finditer(
+            rf"(?<![\w\u0600-\u06ff])(?P<hun>{hun_pat})(?:\s*و\s*(?P<ten>{tens_pat}))?"
+            rf"(?:\s*(?P<scale>هزار|میلیون))?(?:\s*(?P<cur>تومان|تومن|ت))?(?![\w\u0600-\u06ff])",
+            t,
+        ):
+            before_sp = t[max(0, m.start() - 24) : m.start()]
+            after_sp = t[m.end() : min(len(t), m.end() + 18)]
+            if _SPEC_UNIT_AFTER_RE.match(after_sp) or re.match(
+                r"^\s*(?:بار|مرتبه|درصد|%)", after_sp
+            ):
+                continue
+            has_unit = bool(m.group("scale") or m.group("cur"))
+            has_ctx = bool(re.search(r"(?:قیمتش?|فقط|باشه|میشه|شد)\s*[:=]?\s*$", before_sp))
+            if not has_unit and not has_ctx:
+                continue
+            base = _SPOKEN_HUNDREDS[m.group("hun")]
+            if m.group("ten"):
+                base += _SPOKEN_TENS_ADD[m.group("ten")]
+            val = base * 1_000_000 if m.group("scale") == "میلیون" else base * 1_000
+            candidates.append(
+                PriceCandidate(val, m.group(0), "current", 0.86, ["فرم گفتاری صدگانی"])
+            )
 
     # قیمت با برچسب صریح («قیمت محصول: 53»، «قیمت محصول: ۶۹»، «قیمت: 125» بدون واحد «تومان»)
     covered = {c.raw_text for c in candidates}

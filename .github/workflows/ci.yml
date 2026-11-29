@@ -37,7 +37,7 @@ jobs:
         run: uv run mypy packages apps
 
       - name: Tests with coverage
-        run: uv run pytest tests/ --cov=peyja --cov-report=term-missing
+        run: uv run pytest tests/ --cov=peyja --cov-report=term-missing --cov-fail-under=75
 
   test-matrix:
     name: Py${{ matrix.python-version }}

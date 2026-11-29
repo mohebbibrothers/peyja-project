@@ -1344,14 +1344,19 @@ def discover_lexicon_cmd(
 def active_queue_cmd(
     raw_file: Path = typer.Argument(..., exists=True, readable=True),
     limit: int = typer.Option(10, "--limit"),
+    html_out: Path | None = typer.Option(None, "--html", help="خروجی برگه‌ی بازبینی HTML"),
 ) -> None:
     """انتخاب فعالِ فقط موارد مبهم/دارای برند جدید به‌جای برچسب‌زنی دستی کل کرال."""
-    from peyja.learn.engine import select_active_learning_queue
+    from peyja.learn.engine import render_active_learning_html, select_active_learning_queue
 
     rows = json.loads(raw_file.read_text(encoding="utf-8"))
     if isinstance(rows, dict) and "items" in rows:
         rows = rows["items"]
     queue = select_active_learning_queue(rows, max_items=limit)
+    if html_out is not None:
+        html_out.parent.mkdir(parents=True, exist_ok=True)
+        html_out.write_text(render_active_learning_html(queue), encoding="utf-8")
+        typer.echo(f"صف بازبینی فعال در {html_out} ذخیره شد ({len(queue)} مورد).")
     payload = [
         {
             "id": q.id,
@@ -1363,6 +1368,36 @@ def active_queue_cmd(
         for q in queue
     ]
     typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+@app.command("verify-candidate")
+def verify_candidate_cmd(
+    term: str = typer.Argument(..., help="نام برند/واژه‌ی OOV پیشنهادی برای گیت قانون ۵"),
+    gold: Path = typer.Option(Path("evals/gold-100/samples.json"), "--gold"),
+    adversarial: Path = typer.Option(Path("evals/gold-100/adversarial.json"), "--adv"),
+) -> None:
+    """آزمایش رگرسیون پیش از ارتقای کاندید OOV (قانون ۵ — بدون لمس split=test)."""
+    from peyja.learn.engine import verify_candidate_promotion
+
+    dev_rows = json.loads(gold.read_text(encoding="utf-8"))
+    adv_rows = json.loads(adversarial.read_text(encoding="utf-8")) if adversarial.exists() else []
+    rep = verify_candidate_promotion(term, dev_rows, adv_rows)
+    typer.echo(
+        json.dumps(
+            {
+                "term": rep.term,
+                "safe_to_promote": rep.safe_to_promote,
+                "dev_hits": rep.dev_hits,
+                "adv_hits": rep.adv_hits,
+                "brand_collisions": rep.brand_collisions,
+                "issues": rep.issues,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    if not rep.safe_to_promote:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

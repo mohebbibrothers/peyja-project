@@ -121,6 +121,15 @@ def _score_subset(items: list[dict[str, Any]], preds: dict[str, dict[str, Any]])
                     }
                 )
 
+    stock_items = [
+        s for s in items if s.get("stock_state") in {"in_stock", "on_request", "out_of_stock"}
+    ]
+    stock_ok = sum(
+        1
+        for s in stock_items
+        if (preds.get(s["id"]) or {}).get("stock_state") == s.get("stock_state")
+    )
+
     return {
         "n": n,
         "price_exact_match": round(price_em / n, 4) if n else 0,
@@ -128,6 +137,8 @@ def _score_subset(items: list[dict[str, Any]], preds: dict[str, dict[str, Any]])
         "category_accuracy": round(cat_ok / n, 4) if n else 0,
         "attribute_accuracy": round(attr_ok / n_attr, 4) if n_attr else 0,
         "attribute_labeled": n_attr,
+        "stock_labeled": len(stock_items),
+        "stock_accuracy": round(stock_ok / len(stock_items), 4) if stock_items else 0,
         "gate_price_pass": (price_tol / n >= GATE_PRICE) if n else False,
         "gate_category_pass": (cat_ok / n >= GATE_CATEGORY) if n else False,
         "gate_attribute_pass": (attr_ok / n_attr >= GATE_ATTRIBUTE) if n_attr else True,
@@ -329,20 +340,43 @@ def consistency_report(samples: list[dict[str, Any]]) -> dict[str, Any]:
 def calibration_report(
     gold: list[dict[str, Any]], preds: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
-    """کالیبراسیونِ اعتماد: آیا confidence بالا = خطای کمتر؟ (گزارشی — بدون گیت)."""
-    bins: dict[str, list[bool]] = {"<۰.۴": [], "۰.۴–۰.۷": [], "≥۰.۷": []}
+    """کالیبراسیونِ اعتماد با ECE (Expected Calibration Error) و Brier Score."""
+    bins: dict[str, list[tuple[float, bool]]] = {"<۰.۴": [], "۰.۴–۰.۷": [], "≥۰.۷": []}
+    all_pairs: list[tuple[float, bool]] = []
     for s in gold:
         gold_cats = s.get("categories") or ([s["category"]] if s.get("category") else [])
         if not gold_cats:
             continue
         p = preds.get(s["id"]) or {}
-        c = float(p.get("confidence") or 0.0)
+        c = max(0.0, min(1.0, float(p.get("confidence") or 0.0)))
+        ok = p.get("category") in gold_cats
         key = "≥۰.۷" if c >= 0.7 else ("۰.۴–۰.۷" if c >= 0.4 else "<۰.۴")
-        bins[key].append(p.get("category") in gold_cats)
-    return {
-        k: {"n": len(v), "accuracy": round(sum(v) / len(v), 3) if v else None}
+        bins[key].append((c, ok))
+        all_pairs.append((c, ok))
+
+    total = len(all_pairs)
+    ece = (
+        sum(
+            (len(v) / total)
+            * abs((sum(1 for _, ok in v if ok) / len(v)) - (sum(c for c, _ in v) / len(v)))
+            for v in bins.values()
+            if v
+        )
+        if total
+        else 0.0
+    )
+    brier = sum((c - (1.0 if ok else 0.0)) ** 2 for c, ok in all_pairs) / total if total else 0.0
+    out: dict[str, Any] = {
+        k: {
+            "n": len(v),
+            "accuracy": round(sum(1 for _, ok in v if ok) / len(v), 3) if v else None,
+            "mean_conf": round(sum(c for c, _ in v) / len(v), 3) if v else None,
+        }
         for k, v in bins.items()
     }
+    out["ece"] = round(ece, 4)
+    out["brier_score"] = round(brier, 4)
+    return out
 
 
 def lexicon_audit(samples: list[dict[str, Any]]) -> dict[str, Any]:

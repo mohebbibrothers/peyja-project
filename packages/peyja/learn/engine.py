@@ -516,3 +516,149 @@ async def record_echo_experience(
             confidence=0.95,
         )
     )
+
+
+@dataclass
+class PromotionReport:
+    """نتیجه‌ی گیتِ رگرسیون پیش از ارتقای کاندید خودکشف‌شده به واژگان اصلی (قانون ۵)."""
+
+    term: str
+    safe_to_promote: bool
+    dev_hits: int
+    adv_hits: int
+    brand_collisions: list[str]
+    issues: list[str]
+
+
+def verify_candidate_promotion(
+    term: str,
+    dev_samples: list[dict[str, Any]],
+    adversarial_samples: list[dict[str, Any]],
+) -> PromotionReport:
+    """آزمایش رگرسیون پیش از ارتقای واژه/برند OOV — صرفاً روی `split=dev` + `adversarial`.
+
+    قانون ۵: هیچ نمونه‌ی `split=test` لمس نمی‌شود؛ اگر واژه کلید مرده بسازد یا
+    روی کپشن‌های dev با برند موجود تعارض پیدا کند، ارتقا رد می‌شود.
+    """
+    from peyja.extract.catalog import matched_terms
+
+    dev_pool = [s for s in dev_samples if s.get("split", "dev") != "test"]
+    clean = _clean_candidate_phrase(term) or term.strip()
+    issues: list[str] = []
+    if not clean or len(clean) < 3:
+        issues.append("واژه‌ی کاندید نامعتبر یا بیش از حد کوتاه است")
+
+    dev_hits = 0
+    brand_collisions: list[str] = []
+    for s in dev_pool:
+        cap = str(s.get("caption") or "")
+        if matched_terms(cap, [clean]):
+            dev_hits += 1
+            existing_b = s.get("brand")
+            if existing_b and fold(str(existing_b)) != fold(clean):
+                brand_collisions.append(f"{s.get('id')}:{existing_b}")
+
+    adv_hits = sum(
+        1 for a in adversarial_samples if matched_terms(str(a.get("caption") or ""), [clean])
+    )
+    if dev_hits + adv_hits == 0:
+        issues.append("کلید مرده (dead_key): در هیچ نمونه‌ی dev یا adversarial دیده نشد")
+    if brand_collisions:
+        issues.append(f"تعارض با برند تأییدشده در dev: {', '.join(brand_collisions[:5])}")
+
+    return PromotionReport(
+        term=clean,
+        safe_to_promote=len(issues) == 0,
+        dev_hits=dev_hits,
+        adv_hits=adv_hits,
+        brand_collisions=brand_collisions[:10],
+        issues=issues,
+    )
+
+
+def render_active_learning_html(
+    active_items: list[ActiveItem],
+    *,
+    image_lookup: dict[str, list[str]] | None = None,
+) -> str:
+    """تولید برگه‌ی بازبینیِ سریع و فشرده فقط برای ۵–۱۰٪ مواردِ مبهم (به‌جای برچسب‌زنی کل کرال)."""
+    import html
+    import json as _json
+
+    from peyja.evals import _thumb_data_uri
+
+    lookup = image_lookup or {}
+    cards: list[str] = []
+    for item in active_items:
+        off = item.offline_pred or {}
+        vlm = item.vlm_pred or {}
+        pre = {
+            "product_name": vlm.get("product_name") or off.get("product_name") or "",
+            "brand": vlm.get("brand") or off.get("brand") or "",
+            "category": vlm.get("category") or off.get("category") or "",
+            "price_toman": (
+                str(vlm["price_toman"])
+                if vlm.get("price_toman") is not None
+                else (str(off["price_toman"]) if off.get("price_toman") is not None else "")
+            ),
+            "stock_state": vlm.get("stock_state") or off.get("stock_state") or "unknown",
+        }
+        thumbs = [
+            f'<img class="th" src="{uri}" alt="{html.escape(item.id)}">'
+            for p in lookup.get(item.id, [])[:6]
+            if (uri := _thumb_data_uri(p, max_px=130))
+        ]
+        reasons_html = " ".join(f'<span class="rsn">{html.escape(r)}</span>' for r in item.reasons)
+        cards.append(
+            f'<div class="card" data-id="{html.escape(item.id)}" data-cap="{html.escape(item.caption[:400])}">'
+            f'<div class="hd"><b>{html.escape(item.id)}</b> '
+            f'<span class="u">عدم‌قطعیت: {item.uncertainty_score:.0%}</span>'
+            f'<span class="sl">{html.escape(item.seller or "")}</span></div>'
+            f'<div class="rsns">{reasons_html}</div>'
+            f'<div class="gal">{"".join(thumbs)}</div>'
+            f'<div class="cap">{html.escape(item.caption)}</div>'
+            f'<div class="frm">'
+            f'<input data-f="product_name" value="{html.escape(pre["product_name"])}" placeholder="نام محصول">'
+            f'<input data-f="brand" value="{html.escape(pre["brand"])}" placeholder="برند">'
+            f'<input data-f="category" value="{html.escape(pre["category"])}" placeholder="دسته">'
+            f'<input data-f="price_toman" value="{html.escape(pre["price_toman"])}" placeholder="قیمت تومان">'
+            f'<input data-f="stock_state" value="{html.escape(pre["stock_state"])}" placeholder="موجودی">'
+            f"</div></div>"
+        )
+    body = "\n".join(cards) or "<p>هیچ مورد مبهمی در این بچ یافت نشد ✅</p>"
+    return f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<title>صف بازبینی فعال پیجا (Active Learning)</title>
+<style>
+body{{font-family:Tahoma,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:1rem}}
+.card{{background:#1e293b;border:1px solid #334155;border-radius:.7rem;padding:.85rem;margin:.6rem 0}}
+.hd{{display:flex;gap:.6rem;align-items:center;font-size:.88rem}}
+.u{{background:#7c2d12;color:#fed7aa;padding:.1rem .45rem;border-radius:.35rem;font-size:.75rem}}
+.sl{{color:#93c5fd;font-size:.78rem;direction:ltr}}
+.rsns{{display:flex;flex-wrap:wrap;gap:.3rem;margin:.35rem 0}}
+.rsn{{background:#334155;color:#fde68a;padding:.12rem .4rem;border-radius:.3rem;font-size:.72rem}}
+.gal{{display:flex;gap:.35rem;overflow-x:auto;margin:.35rem 0}}
+.th{{width:84px;height:84px;object-fit:cover;border-radius:.4rem;border:1px solid #475569}}
+.cap{{white-space:pre-wrap;font-size:.8rem;color:#cbd5e1;max-height:6.5rem;overflow:auto;margin:.35rem 0}}
+.frm{{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.4rem}}
+input{{background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:.35rem;padding:.3rem .45rem;font-size:.8rem}}
+button{{background:#2563eb;color:#fff;border:0;border-radius:.45rem;padding:.5rem 1rem;cursor:pointer}}
+textarea{{width:98%;height:8rem;background:#020617;color:#86efac;border-radius:.5rem;padding:.5rem;margin-top:.6rem}}
+</style></head><body>
+<h1>🎯 صف بازبینی هوشمند پیجا ({len(active_items)} مورد پرابهام)</h1>
+<button onclick="exp()">خروجی Experience JSON</button>
+{body}
+<textarea id="out" readonly></textarea>
+<script>
+function exp(){{
+ const res=[];
+ document.querySelectorAll('.card').forEach(c=>{{
+  const row={{id:c.dataset.id,split:'dev',source:'active_verified',caption_text:c.dataset.cap,truth:{{}}}};
+  c.querySelectorAll('[data-f]').forEach(el=>{{
+   row.truth[el.dataset.f]=el.dataset.f==='price_toman'&&el.value?parseInt(el.value,10):(el.value||null);
+  }});
+  res.push(row);
+ }});
+ document.getElementById('out').value={_json.dumps("", ensure_ascii=False)}+JSON.stringify(res,null,2);
+}}
+</script></body></html>"""
