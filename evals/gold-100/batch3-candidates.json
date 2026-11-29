@@ -21,9 +21,27 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/39/3986adb9790b65313c2f1416bed6f70bca815c87d79a09258a3745cda3faa614.jpg",
     "image_paths": [
-      "data/media/39/3986adb9790b65313c2f1416bed6f70bca815c87d79a09258a3745cda3faa614.jpg"
+      "data/media/39/3986adb9790b65313c2f1416bed6f70bca815c87d79a09258a3745cda3faa614.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_kf01.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_kf02.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_kf03.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_sc01.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_sc02.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_sc03.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/62/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea.mp4",
+    "audio_path": "data/video_cache/raw_67/audio.wav",
+    "keyframes": [
+      "data/media/39/3986adb9790b65313c2f1416bed6f70bca815c87d79a09258a3745cda3faa614.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_kf01.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_kf02.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_kf03.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_sc01.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_sc02.jpg",
+      "data/video_cache/raw_67/frames/626804297c71f7a7cb92ac1dc3e340e35d992ac84535bef854aec865394438ea_sc03.jpg"
+    ]
   },
   {
     "id": "gold-101",
@@ -78,9 +96,27 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/f2/f23561c3d816660812eec0fb006af87dccede3b4d3dfdf0ee7d06a789355c601.jpg",
     "image_paths": [
-      "data/media/f2/f23561c3d816660812eec0fb006af87dccede3b4d3dfdf0ee7d06a789355c601.jpg"
+      "data/media/f2/f23561c3d816660812eec0fb006af87dccede3b4d3dfdf0ee7d06a789355c601.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc01.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc02.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc03.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc04.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc05.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc06.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/9e/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844.mp4",
+    "audio_path": "data/video_cache/raw_82/audio.wav",
+    "keyframes": [
+      "data/media/f2/f23561c3d816660812eec0fb006af87dccede3b4d3dfdf0ee7d06a789355c601.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc01.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc02.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc03.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc04.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc05.jpg",
+      "data/video_cache/raw_82/frames/9ee614aafe4a559c474cc5337ca8868531c7f03c016e8216597d561d16f0c844_sc06.jpg"
+    ]
   },
   {
     "id": "gold-103",
@@ -130,9 +166,27 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/b4/b471914e6968ccef7cbeb845048b038f1fbc13afcc73f42aebf63b5b189bf2e7.jpg",
     "image_paths": [
-      "data/media/b4/b471914e6968ccef7cbeb845048b038f1fbc13afcc73f42aebf63b5b189bf2e7.jpg"
+      "data/media/b4/b471914e6968ccef7cbeb845048b038f1fbc13afcc73f42aebf63b5b189bf2e7.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_kf01.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_kf02.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_kf03.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_sc01.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_sc02.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_sc03.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/2c/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c.mp4",
+    "audio_path": "data/video_cache/raw_91/audio.wav",
+    "keyframes": [
+      "data/media/b4/b471914e6968ccef7cbeb845048b038f1fbc13afcc73f42aebf63b5b189bf2e7.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_kf01.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_kf02.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_kf03.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_sc01.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_sc02.jpg",
+      "data/video_cache/raw_91/frames/2cad11bc6b6abb9e933fd9911da3625f5bce13fa20783f766d4feecb28938c2c_sc03.jpg"
+    ]
   },
   {
     "id": "gold-105",
@@ -182,9 +236,27 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/56/565d4316690bea596a59ee5a4228d7c432d99cee85a6bd3f72af7af45d116ea1.jpg",
     "image_paths": [
-      "data/media/56/565d4316690bea596a59ee5a4228d7c432d99cee85a6bd3f72af7af45d116ea1.jpg"
+      "data/media/56/565d4316690bea596a59ee5a4228d7c432d99cee85a6bd3f72af7af45d116ea1.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf01.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf02.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf03.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf04.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf05.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf06.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/f0/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a.mp4",
+    "audio_path": "data/video_cache/raw_107/audio.wav",
+    "keyframes": [
+      "data/media/56/565d4316690bea596a59ee5a4228d7c432d99cee85a6bd3f72af7af45d116ea1.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf01.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf02.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf03.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf04.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf05.jpg",
+      "data/video_cache/raw_107/frames/f015a9e1a81db205f2f801c6b909a8f41aa9486e920c6a8966894acaeb5b5f3a_kf06.jpg"
+    ]
   },
   {
     "id": "gold-107",
@@ -208,9 +280,27 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/4b/4b5e6bbfa4721127552b392933267089372bb344b98948fb094cdefbf07673ff.jpg",
     "image_paths": [
-      "data/media/4b/4b5e6bbfa4721127552b392933267089372bb344b98948fb094cdefbf07673ff.jpg"
+      "data/media/4b/4b5e6bbfa4721127552b392933267089372bb344b98948fb094cdefbf07673ff.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf01.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf02.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf03.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf04.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf05.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_sc01.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/e3/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586.mp4",
+    "audio_path": "data/video_cache/raw_68/audio.wav",
+    "keyframes": [
+      "data/media/4b/4b5e6bbfa4721127552b392933267089372bb344b98948fb094cdefbf07673ff.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf01.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf02.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf03.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf04.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_kf05.jpg",
+      "data/video_cache/raw_68/frames/e301672813338d4c9a2b7f2e0fd7609315ed10eac696acce9a609017e6c82586_sc01.jpg"
+    ]
   },
   {
     "id": "gold-108",
@@ -234,9 +324,27 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/50/502767de0ceb5c1e622a1d4491819108bab6e28f632c32ad2a60305248ac116e.jpg",
     "image_paths": [
-      "data/media/50/502767de0ceb5c1e622a1d4491819108bab6e28f632c32ad2a60305248ac116e.jpg"
+      "data/media/50/502767de0ceb5c1e622a1d4491819108bab6e28f632c32ad2a60305248ac116e.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf01.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf02.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf03.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf04.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf05.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_sc01.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/8d/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87.mp4",
+    "audio_path": "data/video_cache/raw_73/audio.wav",
+    "keyframes": [
+      "data/media/50/502767de0ceb5c1e622a1d4491819108bab6e28f632c32ad2a60305248ac116e.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf01.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf02.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf03.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf04.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_kf05.jpg",
+      "data/video_cache/raw_73/frames/8d9a2578c7e6b2f081bcf8b44a1723f57866bb18e4970c7823f615b2be7c7e87_sc01.jpg"
+    ]
   },
   {
     "id": "gold-109",
@@ -298,9 +406,26 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/25/2576005ec5c2b7b593b9ccb4a384c65a83824cd1f6216b803364383c9dec3f39.jpg",
     "image_paths": [
-      "data/media/25/2576005ec5c2b7b593b9ccb4a384c65a83824cd1f6216b803364383c9dec3f39.jpg"
+      "data/media/25/2576005ec5c2b7b593b9ccb4a384c65a83824cd1f6216b803364383c9dec3f39.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc01.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc02.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc03.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc04.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc05.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc06.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/00/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105.mp4",
+    "keyframes": [
+      "data/media/25/2576005ec5c2b7b593b9ccb4a384c65a83824cd1f6216b803364383c9dec3f39.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc01.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc02.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc03.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc04.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc05.jpg",
+      "data/video_cache/raw_116/frames/008eed5bbe332d841d9002efe677be0e60d70ecb6d58a624997b4cbb4399e105_sc06.jpg"
+    ]
   },
   {
     "id": "gold-111",
@@ -443,9 +568,27 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/39/39bcc2eb22b34cd0b205ece1c60c06c5fcc2d4fb5f9f31a9405c91cd0fecf9c7.jpg",
     "image_paths": [
-      "data/media/39/39bcc2eb22b34cd0b205ece1c60c06c5fcc2d4fb5f9f31a9405c91cd0fecf9c7.jpg"
+      "data/media/39/39bcc2eb22b34cd0b205ece1c60c06c5fcc2d4fb5f9f31a9405c91cd0fecf9c7.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc01.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc02.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc03.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc04.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc05.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc06.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/75/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592.mp4",
+    "audio_path": "data/video_cache/raw_74/audio.wav",
+    "keyframes": [
+      "data/media/39/39bcc2eb22b34cd0b205ece1c60c06c5fcc2d4fb5f9f31a9405c91cd0fecf9c7.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc01.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc02.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc03.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc04.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc05.jpg",
+      "data/video_cache/raw_74/frames/7522ef7c2e1eed0a7c4c1ad74ab78c38550111c85c9df4fabb800f872d618592_sc06.jpg"
+    ]
   },
   {
     "id": "gold-116",
@@ -495,9 +638,25 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/60/6093645c9b981060eba32fb879873daaeac2f720ad63ccaef9ae236b11c47ddb.jpg",
     "image_paths": [
-      "data/media/60/6093645c9b981060eba32fb879873daaeac2f720ad63ccaef9ae236b11c47ddb.jpg"
+      "data/media/60/6093645c9b981060eba32fb879873daaeac2f720ad63ccaef9ae236b11c47ddb.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf01.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf02.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf03.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf04.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf05.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 6,
+    "video_path": "data/media/0c/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d.mp4",
+    "audio_path": "data/video_cache/raw_117/audio.wav",
+    "keyframes": [
+      "data/media/60/6093645c9b981060eba32fb879873daaeac2f720ad63ccaef9ae236b11c47ddb.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf01.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf02.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf03.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf04.jpg",
+      "data/video_cache/raw_117/frames/0cd2e4bb93f815f64714f20c2ceba732027b398093d88d688e1d33a5de89f31d_kf05.jpg"
+    ]
   },
   {
     "id": "gold-118",
@@ -521,9 +680,27 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/61/6100981a4c343c966e607de41bfbdbce19816a162d596ce15f71f2b2c83b1c53.jpg",
     "image_paths": [
-      "data/media/61/6100981a4c343c966e607de41bfbdbce19816a162d596ce15f71f2b2c83b1c53.jpg"
+      "data/media/61/6100981a4c343c966e607de41bfbdbce19816a162d596ce15f71f2b2c83b1c53.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc01.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc02.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc03.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc04.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc05.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc06.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/8f/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a.mp4",
+    "audio_path": "data/video_cache/raw_93/audio.wav",
+    "keyframes": [
+      "data/media/61/6100981a4c343c966e607de41bfbdbce19816a162d596ce15f71f2b2c83b1c53.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc01.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc02.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc03.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc04.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc05.jpg",
+      "data/video_cache/raw_93/frames/8f28efdb5e02f4387c76a5c57114b066ba03cb8fdd27b65c3973d1589f73297a_sc06.jpg"
+    ]
   },
   {
     "id": "gold-119",
@@ -547,8 +724,26 @@
     "notes": "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)",
     "image_path": "data/media/c3/c358b18958f66ad8efb51824647eab8016e20bf6acefa984242d27c4a2972fbe.jpg",
     "image_paths": [
-      "data/media/c3/c358b18958f66ad8efb51824647eab8016e20bf6acefa984242d27c4a2972fbe.jpg"
+      "data/media/c3/c358b18958f66ad8efb51824647eab8016e20bf6acefa984242d27c4a2972fbe.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf01.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf02.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf03.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf04.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf05.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_sc01.jpg"
     ],
-    "media_type": 2
+    "media_type": 2,
+    "carousel_count": 7,
+    "video_path": "data/media/f0/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f.mp4",
+    "audio_path": "data/video_cache/raw_109/audio.wav",
+    "keyframes": [
+      "data/media/c3/c358b18958f66ad8efb51824647eab8016e20bf6acefa984242d27c4a2972fbe.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf01.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf02.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf03.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf04.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_kf05.jpg",
+      "data/video_cache/raw_109/frames/f08eb1ddaac266fbb04ccc3b6f2d6572880c0ca095468536374a8fa68c4aea1f_sc01.jpg"
+    ]
   }
 ]

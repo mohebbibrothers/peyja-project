@@ -238,3 +238,69 @@ def test_webhook_records_action_logs_and_rotating_log(tmp_path: Path, monkeypatc
         cfg.get_settings.cache_clear()
         dbmod._engine = None
         dbmod._session_factory = None
+
+
+def test_video_media_and_verification_sheet_upgrades(tmp_path: Path) -> None:
+    import httpx
+    from PIL import Image
+
+    from peyja.evals import _audio_data_uri, render_verification_html
+    from peyja.ingest.ig_lite import fetch_embed_video_url
+    from peyja.ingest.media import _guess_ext
+    from peyja.ingest.video import extract_video_keyframes
+
+    # ۱) تشخیص فرمت MP4 از روی magic bytes (`ftyp`) حتی بدون پسوند
+    assert _guess_ext(b"\x00\x00\x00\x18ftypisom", "https://cdn.example.com/blob") == "mp4"
+
+    # ۲) استخراج و پاک‌سازی URL ویدیو از صفحه‌ی embed عمومی اینستاگرام با UA سبک
+    seen_ua: list[str] = []
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        seen_ua.append(req.headers.get("User-Agent", ""))
+        body = r'{"extra":1,"video_url":"https:\/\/scontent.cdninstagram.com\/v\/clip.mp4\u0026oe=ABCD"}'
+        return httpx.Response(200, text=body)
+
+    async def _run_embed() -> str | None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as c:
+            return await fetch_embed_video_url("DPL_kroiA39", client=c)
+
+    out_url = asyncio.run(_run_embed())
+    assert out_url == "https://scontent.cdninstagram.com/v/clip.mp4&oe=ABCD"
+    assert seen_ua and "Chrome/131" not in seen_ua[0]
+
+    # ۳) رندر کامل آلبوم >۱۲ اسلاید، فایل صوتی MP3 ترجیحی و مودال بزرگ‌نمایی
+    slides = []
+    for idx in range(14):
+        sp = tmp_path / f"s{idx}.png"
+        Image.new("RGB", (24, 24), color=(idx * 15, 80, 140)).save(sp, format="PNG")
+        slides.append(str(sp))
+    wav_p = tmp_path / "audio.wav"
+    mp3_p = tmp_path / "audio.mp3"
+    wav_p.write_bytes(b"RIFF" + b"\x00" * 100)
+    mp3_p.write_bytes(b"ID3" + b"\x00" * 40)
+    assert (_audio_data_uri(str(wav_p)) or "").startswith("data:audio/mpeg;base64,")
+
+    html_out = render_verification_html(
+        [
+            {
+                "id": "gold-998",
+                "source_username": "demo",
+                "caption": "پست ۱۴ اسلایدی تست",
+                "media_type": 2,
+                "image_paths": slides,
+                "audio_path": str(wav_p),
+                "volume_ml": 100,
+                "spf": 50,
+                "products": [{"name": "سرم تست", "brand": "گریفین", "category": "skincare"}],
+            }
+        ]
+    )
+    assert 'id="zoomModal"' in html_out
+    assert "<audio controls" in html_out
+    assert "data:audio/mpeg;base64," in html_out
+    assert "14/14" in html_out
+    assert 'data-f="products_json"' in html_out
+    assert 'data-f="volume_ml"' in html_out
+
+    # ۴) اطمینان از عدم خطا در extract_video_keyframes هنگام نبود فایل
+    assert extract_video_keyframes(tmp_path / "missing.mp4", tmp_path / "out") == []

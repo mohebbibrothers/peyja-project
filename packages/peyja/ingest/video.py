@@ -70,21 +70,15 @@ def probe_video(video_path: Path) -> dict[str, Any]:
     return {"duration_sec": dur, "has_audio": has_audio, "width": width, "height": height}
 
 
-def extract_video_keyframes(
-    video_path: Path,
+def _run_keyframe_extract(
+    src_video: Path,
     out_dir: Path,
     *,
-    max_frames: int = 8,
-    max_edge_px: int = 1024,
+    stem: str,
+    dur: float,
+    max_frames: int,
+    max_edge_px: int,
 ) -> list[Path]:
-    """استخراج هیبریدیِ فریم‌های کلیدی: تشخیص تغییر صحنه (product switch) + لنگرهای یکنواخت."""
-    if not has_ffmpeg() or not video_path.is_file() or max_frames <= 0:
-        return []
-    meta = probe_video(video_path)
-    dur = meta.get("duration_sec") or 10.0
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stem = video_path.stem
-
     frames: list[Path] = []
     seen_sha: set[str] = set()
     scale_filter = (
@@ -99,7 +93,7 @@ def extract_video_keyframes(
                 "ffmpeg",
                 "-y",
                 "-i",
-                str(video_path),
+                str(src_video),
                 "-vf",
                 f"select='gt(scene,0.28)',{scale_filter}",
                 "-vsync",
@@ -148,7 +142,7 @@ def extract_video_keyframes(
                         "-ss",
                         str(ts),
                         "-i",
-                        str(video_path),
+                        str(src_video),
                         "-frames:v",
                         "1",
                         "-vf",
@@ -172,6 +166,65 @@ def extract_video_keyframes(
             except Exception:
                 continue
     return frames[:max_frames]
+
+
+def extract_video_keyframes(
+    video_path: Path,
+    out_dir: Path,
+    *,
+    max_frames: int = 8,
+    max_edge_px: int = 1024,
+) -> list[Path]:
+    """استخراج هیبریدیِ فریم‌های کلیدی: تشخیص تغییر صحنه (product switch) + لنگرهای یکنواخت."""
+    if not has_ffmpeg() or not video_path.is_file() or max_frames <= 0:
+        return []
+    meta = probe_video(video_path)
+    dur = meta.get("duration_sec") or 10.0
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = video_path.stem
+    frames = _run_keyframe_extract(
+        video_path,
+        out_dir,
+        stem=stem,
+        dur=dur,
+        max_frames=max_frames,
+        max_edge_px=max_edge_px,
+    )
+    if frames:
+        return frames
+    # بازگشت خودکار برای استریم‌های H264 موبایلی با color_space=reserved در ffmpeg 7
+    sanitized = out_dir / f"{stem}_sanitized.mp4"
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video_path),
+                "-bsf:v",
+                "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1",
+                "-c",
+                "copy",
+                str(sanitized),
+            ],
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode == 0 and sanitized.is_file() and sanitized.stat().st_size > 0:
+            return _run_keyframe_extract(
+                sanitized,
+                out_dir,
+                stem=stem,
+                dur=dur,
+                max_frames=max_frames,
+                max_edge_px=max_edge_px,
+            )
+    except Exception:
+        return []
+    finally:
+        sanitized.unlink(missing_ok=True)
+    return []
 
 
 def extract_video_audio(video_path: Path, out_path: Path) -> Path | None:

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from peyja.config import get_settings
 from peyja.ingest.holdout import build_holdout_from_raw
-from peyja.ingest.media import MediaArchiver, media_urls_from_raw
+from peyja.ingest.media import MediaArchiver, media_urls_from_raw, video_urls_from_raw
 from peyja.models import MediaFile, Page, RawItem, utcnow
 
 DEFAULT_IG_SHOPS: tuple[str, ...] = (
@@ -194,6 +194,40 @@ def _first_image_url_from_node(node: dict[str, Any]) -> list[str]:
         if isinstance(child.get("display_url"), str):
             urls.append(child["display_url"])
     return list(dict.fromkeys(urls))
+
+
+async def fetch_embed_video_url(
+    shortcode: str, *, client: httpx.AsyncClient | None = None
+) -> str | None:
+    """استخراج آدرس مستقیم ویدیوی MP4 از صفحه‌ی embed عمومی اینستاگرام برای ریلز/ویدیوهایی که `video_versions` ندارند."""
+    sc = (shortcode or "").strip()
+    if not sc:
+        return None
+    url = f"https://www.instagram.com/p/{sc}/embed/captioned/"
+    embed_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "text/html,application/xhtml+xml",
+    }
+    own = client is None
+    c = client or httpx.AsyncClient(timeout=15.0, follow_redirects=True)
+    try:
+        resp = await c.get(url, headers=embed_headers)
+        if resp.status_code != 200:
+            return None
+        m = re.search(r'\\*"video_url\\*"\s*:\s*\\*"(https?[^"]+?)\\*"', resp.text)
+        if not m:
+            return None
+        raw_u = m.group(1)
+        decoded = re.sub(r"\\+/", "/", raw_u)
+        decoded = re.sub(r"\\+u0026", "&", decoded)
+        decoded = re.sub(r"\\+u0025", "%", decoded)
+        decoded = decoded.replace("\\&", "&").rstrip("\\")
+        return decoded if decoded.startswith("http") else None
+    except Exception:
+        return None
+    finally:
+        if own:
+            await c.aclose()
 
 
 def normalize_ig_web_item(raw: dict[str, Any], username: str = "") -> dict[str, Any] | None:
@@ -811,10 +845,23 @@ async def ingest_ig_raw_items(
                     local_imgs.append(mf.local_path)
                     new_media_files += 1
             elif archiver is not None:
-                urls = media_urls_from_raw(norm)
+                if (
+                    norm.get("media_type") in (2, "video")
+                    and not norm.get("video_versions")
+                    and norm.get("code")
+                ):
+                    vurl = await fetch_embed_video_url(str(norm["code"]), client=client)
+                    if vurl:
+                        norm["video_versions"] = [{"url": vurl}]
+                        raw_item.raw = dict(norm)
+                urls = list(dict.fromkeys(media_urls_from_raw(norm) + video_urls_from_raw(norm)))
                 saved = await archiver.archive_urls(raw_item, urls, max_per_item=15)
                 if saved:
-                    local_imgs.extend(m.local_path for m in saved)
+                    local_imgs.extend(
+                        m.local_path
+                        for m in saved
+                        if not str(m.local_path).lower().endswith(".mp4")
+                    )
                     new_media_files += len(saved)
 
             if not local_imgs:

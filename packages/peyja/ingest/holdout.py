@@ -219,10 +219,19 @@ def build_holdout_batch3_from_db(
     con.close()
 
     media_by_raw: dict[int, list[str]] = {}
+    videos_by_raw: dict[int, str] = {}
     for rid, lpath in media_rows:
-        media_by_raw.setdefault(int(rid), []).append(str(lpath))
+        p_str = str(lpath)
+        if p_str.lower().endswith(".mp4"):
+            videos_by_raw.setdefault(int(rid), p_str)
+        else:
+            media_by_raw.setdefault(int(rid), []).append(p_str)
 
+    from peyja.ingest.video import extract_video_audio, extract_video_keyframes
+
+    work_root = db_path.parent / "video_cache"
     raw_items: list[dict[str, Any]] = []
+    extra_meta: dict[str, dict[str, Any]] = {}
     for rid, ig_id, uname, raw_json in rows:
         raw_obj = json.loads(raw_json or "{}")
         cap_val = raw_obj.get("caption")
@@ -235,7 +244,58 @@ def build_holdout_batch3_from_db(
             continue
         if str(uname or "").lower() in excluded:
             continue
-        imgs = media_by_raw.get(int(rid), [])
+        imgs = list(media_by_raw.get(int(rid), []))
+        vpath_str = videos_by_raw.get(int(rid))
+        apath_str: str | None = None
+        if vpath_str and Path(vpath_str).is_file():
+            item_work = work_root / f"raw_{rid}"
+            fdir = item_work / "frames"
+            existing_kfs = sorted(str(p) for p in fdir.glob("*.jpg")) if fdir.exists() else []
+            if not existing_kfs:
+                kfs = extract_video_keyframes(Path(vpath_str), fdir, max_frames=6, max_edge_px=1024)
+                existing_kfs = [str(p) for p in kfs]
+            for kf in existing_kfs:
+                if kf not in imgs:
+                    imgs.append(kf)
+            aud = item_work / "audio.wav"
+            if aud.is_file():
+                apath_str = str(aud)
+            else:
+                extracted_aud = extract_video_audio(Path(vpath_str), aud)
+                if extracted_aud:
+                    apath_str = str(extracted_aud)
+            if apath_str:
+                mp3_sib = Path(apath_str).with_suffix(".mp3")
+                if not mp3_sib.is_file():
+                    import shutil
+                    import subprocess
+
+                    if shutil.which("ffmpeg"):
+                        subprocess.run(
+                            [
+                                "ffmpeg",
+                                "-y",
+                                "-v",
+                                "error",
+                                "-i",
+                                apath_str,
+                                "-ac",
+                                "1",
+                                "-ar",
+                                "16000",
+                                "-b:a",
+                                "48k",
+                                str(mp3_sib),
+                            ],
+                            check=False,
+                            timeout=20,
+                        )
+
+        extra_meta[str(ig_id)] = {
+            "video_path": vpath_str,
+            "audio_path": apath_str,
+            "keyframes": imgs if vpath_str else [],
+        }
         raw_items.append(
             {
                 "username": uname,
@@ -265,6 +325,13 @@ def build_holdout_batch3_from_db(
         for idx, item in enumerate(cand, start=max_id_num + 1):
             item["id"] = f"gold-{idx:03d}"
             item["split"] = "test"
+            meta = extra_meta.get(str(item.get("ig_media_id") or "")) or {}
+            if meta.get("video_path"):
+                item["video_path"] = meta["video_path"]
+            if meta.get("audio_path"):
+                item["audio_path"] = meta["audio_path"]
+            if meta.get("keyframes"):
+                item["keyframes"] = meta["keyframes"]
             item["notes"] = "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)"
         out_candidates_path.write_text(
             json.dumps(cand, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -273,6 +340,115 @@ def build_holdout_batch3_from_db(
         res["first_id"] = cand[0]["id"] if cand else None
         res["last_id"] = cand[-1]["id"] if cand else None
     return res
+
+
+async def enrich_db_videos_from_embed(
+    db_path: Path,
+    media_dir: Path,
+    *,
+    only_ig_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """دریافت و آرشیو خودکار فایل `.mp4` ویدیوهایی که فقط کاور دارند از صفحه‌ی embed عمومی اینستاگرام."""
+    import hashlib
+    import sqlite3
+
+    import httpx
+
+    from peyja.ingest.ig_lite import fetch_embed_video_url
+
+    if not db_path.exists():
+        return {"ok": False, "error": f"DB not found: {db_path}"}
+
+    con = sqlite3.connect(str(db_path))
+    rows = con.execute("SELECT id, ig_id, raw FROM raw_items ORDER BY id").fetchall()
+    existing_mp4_rows = {
+        int(r[0])
+        for r in con.execute(
+            "SELECT DISTINCT raw_item_id FROM media_files WHERE local_path LIKE '%.mp4'"
+        ).fetchall()
+    }
+
+    targets: list[tuple[int, str, str, dict[str, Any]]] = []
+    for rid, ig_id, raw_s in rows:
+        if only_ig_ids and str(ig_id) not in only_ig_ids:
+            continue
+        if int(rid) in existing_mp4_rows:
+            continue
+        raw_obj = json.loads(raw_s or "{}")
+        if raw_obj.get("media_type") in (2, "video") and raw_obj.get("code"):
+            targets.append((int(rid), str(ig_id), str(raw_obj["code"]), raw_obj))
+
+    downloaded = 0
+    failed = 0
+    details: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(
+        timeout=30.0,
+        follow_redirects=True,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    ) as client:
+        for rid, ig_id, code, raw_obj in targets:
+            vurl = await fetch_embed_video_url(code, client=client)
+            if not vurl:
+                failed += 1
+                details.append({"ig_id": ig_id, "code": code, "status": "no_embed_url"})
+                continue
+            try:
+                resp = await client.get(vurl)
+                if resp.status_code != 200 or len(resp.content) < 5_000:
+                    failed += 1
+                    details.append(
+                        {"ig_id": ig_id, "code": code, "status": f"http_{resp.status_code}"}
+                    )
+                    continue
+                data = resp.content
+                sha = hashlib.sha256(data).hexdigest()
+                sub = media_dir / sha[:2]
+                sub.mkdir(parents=True, exist_ok=True)
+                fpath = sub / f"{sha}.mp4"
+                fpath.write_bytes(data)
+                con.execute(
+                    """
+                    INSERT OR IGNORE INTO media_files (raw_item_id, url_original, sha256, local_path, downloaded_at)
+                    VALUES (?, ?, ?, ?, datetime('now'))
+                    """,
+                    (rid, vurl, sha, str(fpath)),
+                )
+                raw_obj["video_versions"] = [{"url": vurl}]
+                con.execute(
+                    "UPDATE raw_items SET raw = ? WHERE id = ?",
+                    (json.dumps(raw_obj, ensure_ascii=False), rid),
+                )
+                con.commit()
+                downloaded += 1
+                details.append(
+                    {
+                        "ig_id": ig_id,
+                        "code": code,
+                        "status": "ok",
+                        "bytes": len(data),
+                        "path": str(fpath),
+                    }
+                )
+            except Exception as err:
+                failed += 1
+                details.append(
+                    {"ig_id": ig_id, "code": code, "status": f"err:{type(err).__name__}"}
+                )
+
+    con.close()
+    return {
+        "ok": True,
+        "targets": len(targets),
+        "downloaded": downloaded,
+        "failed": failed,
+        "details": details,
+    }
 
 
 async def discover_holdout_batch2(

@@ -1626,5 +1626,17 @@ def holdout_batch3_cmd(
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+@app.command("enrich-videos")
+def enrich_videos_cmd(
+    db_path: Path = typer.Option(Path("data/app.db"), "--db"),
+    media_dir: Path = typer.Option(Path("data/media"), "--media-dir"),
+) -> None:
+    """دریافت و آرشیو خودکار فایل `.mp4` ریلز/ویدیوهایی که در پایگاه‌داده فقط کاور دارند."""
+    from peyja.ingest.holdout import enrich_db_videos_from_embed
+
+    res = asyncio.run(enrich_db_videos_from_embed(db_path, media_dir))
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()

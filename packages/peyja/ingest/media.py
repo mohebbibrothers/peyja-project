@@ -25,11 +25,14 @@ _EXT_BY_MAGIC: dict[bytes, str] = {
 
 
 def _guess_ext(data: bytes, url: str) -> str:
+    if len(data) >= 8 and data[4:8] == b"ftyp":
+        return "mp4"
     for magic, ext in _EXT_BY_MAGIC.items():
         if data.startswith(magic):
             return ext
+    base = url.split("?")[0].lower()
     for cand in ("jpg", "jpeg", "png", "webp", "mp4", "gif"):
-        if f".{cand}" in url.split("?")[0][-12:]:
+        if base.endswith(f".{cand}") or f".{cand}" in base[-12:]:
             return cand
     return "bin"
 

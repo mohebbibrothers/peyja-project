@@ -534,8 +534,8 @@ def render_verification_sheet(samples: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _thumb_data_uri(image_path: str | None, max_px: int = 180) -> str | None:
-    """تبدیل تصویر محلی محصول به data URI فشرده برای نمایش آفلاین در برگه‌ی تأیید."""
+def _thumb_data_uri(image_path: str | None, max_px: int = 1024, quality: int = 84) -> str | None:
+    """تبدیل تصویر محلی محصول به data URI باوضوح‌بالا برای خوانایی کامل متن و قیمت در برگه‌ی تأیید."""
     if not image_path:
         return None
     from pathlib import Path
@@ -553,15 +553,33 @@ def _thumb_data_uri(image_path: str | None, max_px: int = 180) -> str | None:
             rgb = im.convert("RGB")
             rgb.thumbnail((max_px, max_px))
             buf = io.BytesIO()
-            rgb.save(buf, format="JPEG", quality=72, optimize=True)
+            rgb.save(buf, format="JPEG", quality=quality, optimize=True)
         return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
         raw = p.read_bytes()
-        if len(raw) > 350_000:
+        if len(raw) > 850_000:
             return None
         ext = p.suffix.lower().lstrip(".") or "jpeg"
         mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
         return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+
+
+def _audio_data_uri(audio_path: str | None) -> str | None:
+    """تبدیل فایل صوتی استخراج‌شده (MP3 سبک در صورت وجود، وگرنه WAV) به data URI."""
+    if not audio_path:
+        return None
+    from pathlib import Path
+
+    p = Path(audio_path)
+    if p.suffix.lower() == ".wav" and p.with_suffix(".mp3").is_file():
+        p = p.with_suffix(".mp3")
+    if not p.is_file() or p.stat().st_size > 2_500_000:
+        return None
+    import base64
+
+    ext = p.suffix.lower().lstrip(".") or "wav"
+    mime = {"wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg"}.get(ext, f"audio/{ext}")
+    return f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode("ascii")
 
 
 def render_verification_html(samples: list[dict[str, Any]]) -> str:
@@ -598,8 +616,8 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
 
         cap = html.escape(s.get("caption") or "")
         thumbs: list[str] = []
-        for idx_s, sp in enumerate(slide_paths[:12], 1):
-            uri = _thumb_data_uri(sp, max_px=145 if len(slide_paths) > 1 else 180)
+        for idx_s, sp in enumerate(slide_paths, 1):
+            uri = _thumb_data_uri(sp, max_px=1024, quality=84)
             if uri:
                 lbl = (
                     f'<span class="snum">{idx_s}/{len(slide_paths)}</span>'
@@ -607,21 +625,54 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
                     else ""
                 )
                 thumbs.append(
-                    f'<div class="slide">{lbl}<img class="thumb" src="{uri}" alt="{html.escape(str(s["id"]))}-{idx_s}"></div>'
+                    f'<div class="slide">{lbl}<img class="thumb" src="{uri}" '
+                    f'alt="{html.escape(str(s["id"]))} - {idx_s}/{len(slide_paths)}" '
+                    f'onclick="openZoom(this)" title="کلیک برای بزرگ‌نمایی وضوح کامل"></div>'
                 )
+        audio_uri = _audio_data_uri(s.get("audio_path"))
+        audio_html = (
+            f'<div class="media-extra"><audio controls preload="none" src="{audio_uri}"></audio></div>'
+            if audio_uri
+            else ""
+        )
+        transcript_txt = str(s.get("video_transcript") or "").strip()
+        transcript_html = (
+            f'<div class="vscript">🎙 گفتار ویدیو: {html.escape(transcript_txt)}</div>'
+            if transcript_txt
+            else ""
+        )
         thumb_html = (
-            f'<div class="gallery">{"".join(thumbs)}</div>'
+            f'<div class="media-col"><div class="gallery">{"".join(thumbs)}</div>{audio_html}</div>'
             if thumbs
             else '<div class="thumb empty">بدون تصویر</div>'
         )
         prods_list = s.get("products") or []
         multi_pill = ""
+        prods_json_str = _json.dumps(prods_list, ensure_ascii=False) if prods_list else ""
         if prods_list:
-            names_preview = " · ".join(
-                html.escape(str(p.get("name") or p.get("product_name") or "?"))
-                for p in prods_list[:8]
+            items_html = "".join(
+                f"<li><b>{html.escape(str(p.get('name') or p.get('product_name') or '?'))}</b>"
+                + (f" — {html.escape(str(p['brand']))}" if p.get("brand") else "")
+                + (f" [{html.escape(str(p['category']))}]" if p.get("category") else "")
+                + (f" · {int(p['price_toman']):,}ت" if p.get("price_toman") is not None else "")
+                + (
+                    f" · قبلی: {int(p['old_price_toman']):,}ت"
+                    if p.get("old_price_toman") is not None
+                    else ""
+                )
+                + (f" · {p['volume_ml']}ml" if p.get("volume_ml") else "")
+                + (f" · SPF{p['spf']}" if p.get("spf") else "")
+                + "</li>"
+                for p in prods_list
             )
-            multi_pill = f'<div class="mprods">📦 {len(prods_list)} محصول: {names_preview}</div>'
+            multi_pill = (
+                f'<details class="mprods" open><summary>📦 {len(prods_list)} محصول شناسایی‌شده</summary>'
+                f'<ol style="margin:.3rem 0 .2rem;padding-right:1.3rem">{items_html}</ol></details>'
+            )
+        notes_txt = str(s.get("notes") or "").strip()
+        notes_html = (
+            f'<div class="note-line">📝 {html.escape(notes_txt)}</div>' if notes_txt else ""
+        )
         vals: dict[str, str] = {
             "product_name": str(s.get("product_name") or ""),
             "price_toman": str(s.get("price_toman") if s.get("price_toman") is not None else ""),
@@ -630,10 +681,14 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
             ),
             "category": str(s.get("category") or ""),
             "brand": str(s.get("brand") or ""),
+            "volume_ml": str(s.get("volume_ml") if s.get("volume_ml") is not None else ""),
+            "spf": str(s.get("spf") if s.get("spf") is not None else ""),
             "shades": "،".join(map(str, s.get("shades", []))),
             "colors": "،".join(map(str, s.get("colors", []))),
             "sizes": "،".join(map(str, s.get("sizes", []))),
             "stock_state": str(s.get("stock_state") or "unknown"),
+            "products_json": prods_json_str,
+            "notes": notes_txt,
         }
         original = _json.dumps(vals, ensure_ascii=False)
         cat_opts = "".join(
@@ -649,64 +704,119 @@ def render_verification_html(samples: list[dict[str, Any]]) -> str:
             f'<input data-f="old_price_toman" value="{vals["old_price_toman"]}" data-orig="{vals["old_price_toman"]}" style="width:7.5rem" placeholder="قیمت قبلی">'
             f'<select data-f="category" data-orig="{html.escape(vals["category"])}">{cat_opts}</select>'
             f'<input data-f="brand" value="{html.escape(vals["brand"])}" data-orig="{html.escape(vals["brand"])}" style="width:6.5rem" placeholder="برند">'
+            f'<input data-f="volume_ml" value="{vals["volume_ml"]}" data-orig="{vals["volume_ml"]}" style="width:4.2rem" placeholder="حجم ml">'
+            f'<input data-f="spf" value="{vals["spf"]}" data-orig="{vals["spf"]}" style="width:3.8rem" placeholder="SPF">'
             f'<input data-f="shades" value="{html.escape(vals["shades"])}" data-orig="{html.escape(vals["shades"])}" style="width:5.5rem" placeholder="شیدها">'
             f'<input data-f="colors" value="{html.escape(vals["colors"])}" data-orig="{html.escape(vals["colors"])}" style="width:7rem" placeholder="رنگ‌ها">'
-            f'<input data-f="sizes" value="{html.escape(vals["sizes"])}" data-orig="{html.escape(vals["sizes"])}" style="width:5.5rem" placeholder="سایز/حجم">'
+            f'<input data-f="sizes" value="{html.escape(vals["sizes"])}" data-orig="{html.escape(vals["sizes"])}" style="width:5.5rem" placeholder="سایز/وزن">'
             f'<select data-f="stock_state" data-orig="{vals["stock_state"]}">'
             + "".join(
                 f"<option{' selected' if v == vals['stock_state'] else ''}>{v}</option>"
                 for v in ("in_stock", "out_of_stock", "on_request", "unknown")
             )
             + "</select>"
+            + f'<input data-f="notes" value="{html.escape(vals["notes"])}" data-orig="{html.escape(vals["notes"])}" style="width:100%" placeholder="توضیح/یادداشت بررسی">'
+            + (
+                f'<textarea data-f="products_json" style="width:100%;height:4.2rem;font-size:.74rem" placeholder="JSON چندمحصولی">{html.escape(vals["products_json"])}</textarea>'
+                if prods_list
+                else f'<input type="hidden" data-f="products_json" value="{html.escape(vals["products_json"])}">'
+            )
         )
         rows.append(
             f'<div class="row" data-id="{s["id"]}" data-original=\'{html.escape(original)}\'>'
             f'<label class="ok"><input type="checkbox" class="verify"> تأیید</label>'
             f"{thumb_html}"
-            f'<div class="meta"><b>{s["id"]}{syn}</b>{seller_badge}{media_badge}{multi_pill}<div class="cap">{cap}</div></div>'
+            f'<div class="meta"><b>{s["id"]}{syn}</b>{seller_badge}{media_badge}{multi_pill}'
+            f"{transcript_html}{notes_html}"
+            f'<div class="cap">{cap}</div></div>'
             f'<div class="fields">{fields}</div></div>'
         )
     body = "\n".join(rows)
     template = """<!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
-<title>برگه‌ی تأیید gold-100</title>
+<title>برگه‌ی تأیید gold-100 (وضوح کامل + اسلاید + ویدیو)</title>
 <style>
  body{font-family:Vazirmatn,Tahoma,sans-serif;background:#111827;color:#e5e7eb;margin:0;padding:1rem}
- h1{font-size:1.2rem} .bar{position:sticky;top:0;background:#111827;padding:.6rem 0;z-index:5}
- .row{display:flex;gap:.8rem;align-items:flex-start;background:#1f2937;border-radius:.6rem;padding:.7rem;margin:.5rem 0}
+ h1{font-size:1.2rem} .bar{position:sticky;top:0;background:#111827;padding:.6rem 0;z-index:5;border-bottom:1px solid #1f2937}
+ .row{display:flex;gap:.9rem;align-items:flex-start;background:#1f2937;border-radius:.6rem;padding:.8rem;margin:.6rem 0;flex-wrap:wrap}
  .ok{display:flex;align-items:center;gap:.35rem;white-space:nowrap;padding-top:.3rem}
- .gallery{display:flex;gap:.35rem;max-width:21rem;overflow-x:auto;flex-shrink:0;padding-bottom:.25rem}
- .slide{position:relative;flex-shrink:0}
- .snum{position:absolute;top:2px;right:2px;background:rgba(17,24,39,.82);color:#f9fafb;font-size:.65rem;padding:0 .3rem;border-radius:.25rem}
- .thumb{width:92px;height:92px;object-fit:cover;border-radius:.5rem;border:1px solid #374151;flex-shrink:0;background:#0b1220}
- .thumb.empty{display:flex;align-items:center;justify-content:center;font-size:.7rem;color:#6b7280}
+ .media-col{display:flex;flex-direction:column;gap:.4rem;max-width:34rem;flex-shrink:0}
+ .gallery{display:flex;gap:.45rem;max-width:34rem;overflow-x:auto;padding-bottom:.3rem}
+ .media-extra audio{width:100%;max-width:22rem;height:32px}
+ .slide{position:relative;flex-shrink:0;cursor:zoom-in}
+ .snum{position:absolute;top:4px;right:4px;background:rgba(17,24,39,.88);color:#f9fafb;font-size:.72rem;padding:.05rem .35rem;border-radius:.25rem;z-index:2}
+ .thumb{width:185px;height:185px;object-fit:contain;border-radius:.5rem;border:1px solid #374151;flex-shrink:0;background:#0b1220;transition:transform .15s}
+ .thumb:hover{border-color:#60a5fa}
+ .thumb.empty{display:flex;align-items:center;justify-content:center;font-size:.75rem;color:#6b7280}
  .mbadge{font-size:.7rem;border-radius:.3rem;padding:.1rem .4rem;margin-right:.35rem}
  .mbadge.car{background:#1e40af;color:#dbeafe} .mbadge.vid{background:#6d28d9;color:#ede9fe}
  .mprods{font-size:.75rem;color:#fcd34d;margin-top:.2rem}
+ .vscript{font-size:.76rem;color:#a7f3d0;background:#064e3b;border-radius:.35rem;padding:.25rem .45rem;margin-top:.25rem}
+ .note-line{font-size:.74rem;color:#bfdbfe;background:#172554;border-radius:.35rem;padding:.2rem .45rem;margin-top:.25rem}
  .seller{font-size:.75rem;color:#93c5fd;margin-right:.4rem;direction:ltr;display:inline-block}
- .meta{flex:1;min-width:0} .cap{white-space:pre-wrap;font-size:.82rem;color:#9ca3af;max-height:7.5rem;overflow:auto;margin-top:.2rem}
+ .meta{flex:1;min-width:16rem} .cap{white-space:pre-wrap;font-size:.82rem;color:#d1d5db;max-height:11rem;overflow:auto;margin-top:.3rem;line-height:1.55}
  .fields{display:flex;flex-wrap:wrap;gap:.35rem;max-width:34rem}
  input,select{background:#374151;color:#f9fafb;border:.5px solid #4b5563;border-radius:.35rem;padding:.3rem .45rem;font-size:.82rem}
  button{background:#2563eb;color:#fff;border:0;border-radius:.5rem;padding:.55rem 1rem;font-size:.95rem;cursor:pointer;margin-left:.5rem}
  textarea{width:97%;height:10rem;background:#0b1220;color:#a7f3d0;border-radius:.5rem;padding:.6rem;font-size:.8rem}
  .row.done{opacity:.55} .tag{font-size:.75rem;background:#065f46;border-radius:.4rem;padding:.15rem .5rem}
+ #zoomModal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:99;align-items:center;justify-content:center;flex-direction:column;gap:.6rem;padding:1rem}
+ #zoomModal.open{display:flex}
+ #zoomImg{max-width:94vw;max-height:82vh;object-fit:contain;border-radius:.5rem;border:1px solid #4b5563}
+ #zoomCap{color:#e5e7eb;font-size:.9rem}
+ .zbtn{background:#374151;padding:.35rem .9rem;font-size:.9rem}
 </style></head><body>
-<h1>☑ برگه‌ی تأیید انسانی gold-100 — «یک نفر چک کند»</h1>
+<h1>☑ برگه‌ی تأیید انسانی gold-100 — «وضوح کامل + اسلایدها + فریم/صوت ویدیو»</h1>
 <div class="bar">
  <span class="tag" id="progress">0 / 0 تأیید شده</span>
  <button onclick="verifyAll()">تأیید همه</button>
  <button onclick="makeReport()">ساختِ خروجیِ اصلاحات</button>
  <button onclick="document.getElementById('out').select();document.execCommand('copy')">کپیِ خروجی</button>
 </div>
-<p style="font-size:.85rem;color:#9ca3af">کپشن‌ها و تصاویر واقعی کامل‌اند. برای هر ردیف: اگر درست است ☑ بزنید؛
-اگر غلط است (یا این ردیف غیرمحصول است: مثل قرعه‌کشی/اطلاعیه) فیلدها را اصلاح کنید و ☐ را باز بگذارید.
+<p style="font-size:.85rem;color:#9ca3af">روی هر تصویر یا فریم ویدیو <b>کلیک کنید</b> تا با وضوح کامل (۱۰۲۴px) و دکمه‌ی اسلاید بعدی/قبلی بزرگ‌نمایی شود. کپشن‌ها کامل‌اند. برای هر ردیف: اگر درست است ☑ بزنید؛
+اگر غلط است (یا غیرمحصول است) فیلدها را اصلاح کنید و ☐ را باز بگذارید.
 برای پست غیرمحصول، <code>category</code> را روی «— دسته / غیرمحصول —» و قیمت را خالی بگذارید.
 در پایان «ساختِ خروجیِ اصلاحات» را بزنید و متن JSON را برای پیجا بفرستید.<br>
 راهنمای موجودی: <b>in_stock</b>=«موجود» · <b>on_request</b>=«قیمت/موجودی با استعلام در دایرکت/کامنت» · <b>unknown</b>=«نامشخص».</p>
 __ROWS__
 <h2 style="font-size:1rem">خروجیِ اصلاحات (JSON)</h2>
 <textarea id="out" readonly></textarea>
+<div id="zoomModal" onclick="if(event.target===this)closeZoom()">
+ <img id="zoomImg" src="" alt="">
+ <div id="zoomCap"></div>
+ <div>
+  <button class="zbtn" onclick="stepZoom(-1)">◀ اسلاید قبلی</button>
+  <button class="zbtn" onclick="stepZoom(1)">اسلاید بعدی ▶</button>
+  <button class="zbtn" onclick="closeZoom()">بستن (Esc)</button>
+ </div>
+</div>
 <script>
+let zoomSlides=[], zoomIdx=0;
+function openZoom(imgEl){
+ const gal=imgEl.closest('.gallery');
+ zoomSlides=gal?Array.from(gal.querySelectorAll('img.thumb')):[imgEl];
+ zoomIdx=Math.max(0,zoomSlides.indexOf(imgEl));
+ showZoom();
+}
+function showZoom(){
+ if(!zoomSlides.length)return;
+ const cur=zoomSlides[zoomIdx];
+ document.getElementById('zoomImg').src=cur.src;
+ document.getElementById('zoomCap').textContent=(cur.alt||'')+' ('+(zoomIdx+1)+' از '+zoomSlides.length+')';
+ document.getElementById('zoomModal').classList.add('open');
+}
+function stepZoom(d){
+ if(!zoomSlides.length)return;
+ zoomIdx=(zoomIdx+d+zoomSlides.length)%zoomSlides.length;
+ showZoom();
+}
+function closeZoom(){document.getElementById('zoomModal').classList.remove('open');}
+document.addEventListener('keydown',e=>{
+ if(!document.getElementById('zoomModal').classList.contains('open'))return;
+ if(e.key==='Escape')closeZoom();
+ else if(e.key==='ArrowLeft')stepZoom(1);
+ else if(e.key==='ArrowRight')stepZoom(-1);
+});
 function refresh(){
  let all=document.querySelectorAll('.row'),d=0;
  all.forEach(r=>{if(r.querySelector('.verify').checked){r.classList.add('done');d++}else r.classList.remove('done')});
