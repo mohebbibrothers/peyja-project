@@ -96,6 +96,9 @@ BRANDS: list[str] = [
     "اجمل",
     "ژک ساف",
     "سوبیوتی",
+    "باونس کرل",
+    "بانس کرل",
+    "دکتر مورنینگ",
     "pantene",
     "topface",
     "flormar",
@@ -112,6 +115,9 @@ BRANDS: list[str] = [
     "adra",
     "pippa",
     "pippa london",
+    "bounce curl",
+    "dr morning",
+    "dr.morning",
 ]
 
 # نگاشت هم‌ارزِ دوخطی (لاتین/املایی → نام فارسیِ کاتالوگ) — هم برای یکتاسازی کاتالوگ، هم ارزیابی
@@ -171,6 +177,10 @@ BRAND_ALIASES: dict[str, str] = {
     "pippa": "پیپا",
     "pippa london": "پیپا",
     "بایومارین": "بیومارین",
+    "بانس کرل": "باونس کرل",
+    "bounce curl": "باونس کرل",
+    "dr morning": "دکتر مورنینگ",
+    "dr.morning": "دکتر مورنینگ",
 }
 
 
@@ -216,20 +226,34 @@ _GENERIC_LATIN_TOKENS = {
 
 
 def find_latin_series(text: str | None) -> str | None:
-    """تشخیص نام سری/مدل لاتینِ محصول (مثل Rose Done یا Double Wear) — ضد حذف در VLM.
+    """تشخیص نام سری/مدل لاتینِ محصول (مثل Rose Done یا Dylan Blue) — ضد حذف در VLM.
 
-    هشتگ‌ها/منشن‌ها/لینک‌ها، برندهای شناخته‌شده و اختصارهای عمومی (SPF50, POV, BB) کنار گذاشته می‌شوند.
+    هشتگ‌ها/منشن‌ها/لینک‌ها، برندهای شناخته‌شده، جملات «مشابه رایحه X»، عنوان کالکشن و اختصارهای
+    عمومی (SPF50, POV, BB) کنار گذاشته می‌شوند و از مرز خط عبور نمی‌کند.
     """
     if not text:
         return None
     cleaned = re.sub(r"https?://\S+|[@#]\S+", " ", text)
     pattern = re.compile(
-        r"\b([A-Za-z][A-Za-z0-9'\-]{1,20}(?:\s+[A-Za-z][A-Za-z0-9'\-]{1,20}){1,2})\b"
+        r"\b([A-Za-z][A-Za-z0-9'\-]{1,20}(?:[ \t]+[A-Za-z][A-Za-z0-9'\-]{1,20}){1,2})\b"
     )
     for m in pattern.finditer(cleaned):
         phrase = m.group(1).strip()
+        raw_words = phrase.split()
+        while raw_words and (
+            find_brand(raw_words[0]) is not None or canonical_brand(raw_words[0]) != raw_words[0]
+        ):
+            raw_words.pop(0)
+        if len(raw_words) < 2:
+            continue
+        phrase = " ".join(raw_words)
         words = phrase.lower().split()
         if all(w in _GENERIC_LATIN_TOKENS or re.match(r"^spf\d+$", w) for w in words):
+            continue
+        if any(w in {"collection", "friday", "black"} for w in words):
+            continue
+        before = cleaned[max(0, m.start() - 28) : m.start()]
+        if re.search(r"(?:مشابه\s*(?:رایحه|عطر)?|شبیه)\s*(?:عطر\s*)?$", before):
             continue
         if find_brand(phrase) is not None or canonical_brand(phrase) != phrase:
             continue
@@ -279,12 +303,12 @@ PRODUCT_TERMS: list[str] = [
     "سرم",
     "کرم مو",
     "موس مو",
-    "برس باونس کرل",
     "برس فلکسی",
-    "برس تضمینی",
+    "برس اکستنشن",
     "برس گره بازکن",
     "برس گره باز کن",
     "برس مو",
+    "برس",
     "اتو مسافرتی",
     "اتو مو",
     "اتومو",
@@ -310,6 +334,7 @@ PRODUCT_TERMS: list[str] = [
     "رژمایع",
     "رژ لب",
     "رژلب",
+    "تینت هویج",
     "تینت لب",
     "تینت",
     "مداد لب",
@@ -413,6 +438,7 @@ TERM_CATEGORY: dict[str, str] = {
     "رژ لب": "makeup",
     "رژلب": "makeup",
     "تینت لب": "makeup",
+    "تینت هویج": "makeup",
     "تینت": "makeup",
     "مداد لب": "makeup",
     "پودر فیکس": "makeup",
@@ -464,12 +490,12 @@ TERM_CATEGORY: dict[str, str] = {
     "سرم مو": "haircare",
     "کرم مو": "haircare",
     "موس مو": "haircare",
-    "برس باونس کرل": "haircare",
     "برس فلکسی": "haircare",
-    "برس تضمینی": "haircare",
+    "برس اکستنشن": "haircare",
     "برس گره بازکن": "haircare",
     "برس گره باز کن": "haircare",
     "برس مو": "haircare",
+    "برس": "haircare",
     "اتو مسافرتی": "haircare",
     "اتو مو": "haircare",
     "اتومو": "haircare",
@@ -613,6 +639,10 @@ _BRAND_RETURN_ALIAS: dict[str, str] = {
     "pippa": "پیپا",
     "pippa london": "پیپا",
     "بایومارین": "بیومارین",
+    "بانس کرل": "باونس کرل",
+    "bounce curl": "باونس کرل",
+    "dr morning": "دکتر مورنینگ",
+    "dr.morning": "دکتر مورنینگ",
 }
 
 
@@ -633,13 +663,20 @@ def find_product_name(text: str) -> str | None:
         return None
     brand_pats = _compile(BRANDS)
     real = [h for h in hits if h[2] not in CATEGORY_WORDS]
-    pool = real or hits
 
     def _score_num(h: tuple[int, int, str]) -> int:
         start, end, _ = h
         near = t[max(0, start - 15) : end + 30]
         has_brand = any(p.search(near) for p, _o in brand_pats)
         return 4 if has_brand else 0
+
+    brand_anchored_cat = [
+        h for h in hits if h[2] in CATEGORY_WORDS and _score_num(h) > 0 and h[0] < 40
+    ]
+    if brand_anchored_cat and not any(_score_num(r) > 0 and r[0] < 60 for r in real):
+        pool = brand_anchored_cat
+    else:
+        pool = real or hits
 
     # امتیازِ بیشتر ← اولِ متن ← بلندتر
     pool.sort(key=lambda h: (-_score_num(h), h[0], -(h[1] - h[0])))

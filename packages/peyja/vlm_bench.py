@@ -186,16 +186,28 @@ async def vlm_extract_detailed(
     *,
     image_paths: list[Path] | None = None,
     video_transcript: str | None = None,
+    few_shot_examples: list[dict[str, Any]] | None = None,
 ) -> VlmOutcome:
-    """استخراج یک کپشن (+ همه‌ی اسلایدها/فریم‌های کلیدی + رونوشت ویدیو) با ثبت دقیق وضعیت و تله‌متری."""
+    """استخراج یک کپشن (+ همه‌ی اسلایدها/فریم‌های کلیدی + رونوشت ویدیو + few-shot پویا)."""
     transcript_block = f"\n\nرونوشت گفتار ویدیو:\n{video_transcript}" if video_transcript else ""
     slide_note = (
         f"\n(تعداد تصاویر پیوست‌شده — کاور/اسلایدهای کاروسل/فریم‌های ویدیو: {len(image_paths)})"
         if image_paths
         else ""
     )
+    examples_block = ""
+    if few_shot_examples:
+        ex_lines = []
+        for ex in few_shot_examples[:2]:
+            truth_json = json.dumps(ex.get("truth") or {}, ensure_ascii=False)
+            ex_lines.append(
+                f"- کپشن نمونه: {str(ex.get('caption_text') or '')[:160]}\n  خروجی تاییدشده: {truth_json}"
+            )
+        examples_block = "\n\nنمونه‌های مشابه تاییدشده (فقط برای الگوگیری ساختاری):\n" + "\n".join(
+            ex_lines
+        )
     user_prompt = (
-        f"اسکیمای JSON:\n{_SCHEMA_JSON}{slide_note}\n\n"
+        f"اسکیمای JSON:\n{_SCHEMA_JSON}{slide_note}{examples_block}\n\n"
         f"کپشن:\n{caption or '(بدون کپشن)'}{transcript_block}"
     )
     user_content: str | list[dict[str, Any]] = user_prompt

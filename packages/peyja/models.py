@@ -276,3 +276,42 @@ class ActionLog(Base):
     status: Mapped[str] = mapped_column(String(24), index=True)  # sent|failed|skipped
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ExperienceSample(Base):
+    """حافظه‌ی خودیادگیریِ مبتنی بر واقعیت (فقط `split=dev` — هرگز `split=test` را لمس نمی‌کند).
+
+    از echo فروشنده در دایرکت، تأیید فعال انسانی (۵٪ موارد مبهم) و اجماع دوگانه تغذیه می‌شود
+    و برای k-NN Few-Shot پویا در VLM و ارزیابی محلی به‌کار می‌رود.
+    """
+
+    __tablename__ = "experience_samples"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(
+        String(32), index=True
+    )  # seller_echo|active_verified|dual_consensus
+    split: Mapped[str] = mapped_column(String(16), default="dev", index=True)
+    account_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    product_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    caption_text: Mapped[str] = mapped_column(Text)
+    category: Mapped[str | None] = mapped_column(String(32), index=True)
+    truth: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    confidence: Mapped[float] = mapped_column(Float, default=0.9)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LexiconCandidate(Base):
+    """کاندیدهای خودکشف‌شده‌ی برند/محصول خارج از واژگان (OOV) — با گیت رگرسیون پیش از ارتقا."""
+
+    __tablename__ = "lexicon_candidates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)  # brand|product_term
+    term: Mapped[str] = mapped_column(String(120), index=True)
+    normalized: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    support_count: Mapped[int] = mapped_column(Integer, default=1)
+    seller_count: Mapped[int] = mapped_column(Integer, default=1)
+    contexts: Mapped[list[str]] = mapped_column(JSONType, default=list)
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    discovered_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

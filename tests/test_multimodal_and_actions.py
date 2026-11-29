@@ -153,6 +153,21 @@ def test_batch2_collection_paired_and_abstention_fixes() -> None:
         r = ExtractionPipeline.extract_signals_fa(non_prod)
         assert r["category"] is None and r["product_name"] is None
 
+    # ۴) برندهای تأییدشده‌ی برس و ضدلغزش find_latin_series
+    from peyja.extract.catalog import find_latin_series
+
+    assert find_latin_series("مشابه رایحه عطر Armani Stronger With You") is None
+    assert find_latin_series("REDIVINE COLLECTION\nRUBRA") is None
+    sig_94 = ExtractionPipeline.extract_signals_fa("ادکلن ورساچه دیلان بلو\nVERSACE DYLAN BLUE")
+    assert sig_94["brand"] == "ورساچه"
+    assert sig_94["product_name"] == "ادکلن DYLAN BLUE"
+    sig_79 = ExtractionPipeline.extract_signals_fa(
+        "تنها برس تضمینی دنیا #برس_اکستنشن #دکتر_مورنینگ"
+    )
+    assert sig_79["brand"] == "دکتر مورنینگ"
+    sig_65 = ExtractionPipeline.extract_signals_fa("برس باونس کرل برای فر کردن مو")
+    assert sig_65["brand"] == "باونس کرل" and sig_65["product_name"] == "برس"
+
 
 def test_webhook_records_action_logs_and_rotating_log(tmp_path: Path, monkeypatch: Any) -> None:
     import peyja.config as cfg

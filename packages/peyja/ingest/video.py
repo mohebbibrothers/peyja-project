@@ -74,10 +74,10 @@ def extract_video_keyframes(
     video_path: Path,
     out_dir: Path,
     *,
-    max_frames: int = 6,
+    max_frames: int = 8,
     max_edge_px: int = 1024,
 ) -> list[Path]:
-    """استخراج فریم‌های کلیدی توزیع‌شده در طول ویدیو با حذف تکراری‌های بایتی."""
+    """استخراج هیبریدیِ فریم‌های کلیدی: تشخیص تغییر صحنه (product switch) + لنگرهای یکنواخت."""
     if not has_ffmpeg() or not video_path.is_file() or max_frames <= 0:
         return []
     meta = probe_video(video_path)
@@ -85,51 +85,93 @@ def extract_video_keyframes(
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = video_path.stem
 
-    # نقاط نمونه‌برداری ۱۰٪ تا ۹۰٪ تا فریم معرفی اولیه، محصولات میانی و قیمت پایانی شکار شوند
-    if max_frames == 1 or dur <= 1.0:
-        stamps = [max(0.1, dur * 0.25)]
-    else:
-        stamps = [round(dur * (0.08 + 0.84 * i / (max_frames - 1)), 2) for i in range(max_frames)]
-
     frames: list[Path] = []
     seen_sha: set[str] = set()
     scale_filter = (
         f"scale='if(gte(iw,ih),min({max_edge_px},iw),-2)':'if(lt(iw,ih),min({max_edge_px},ih),-2)'"
     )
-    for idx, ts in enumerate(stamps, 1):
-        out_frame = out_dir / f"{stem}_kf{idx:02d}.jpg"
-        try:
-            proc = subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-ss",
-                    str(ts),
-                    "-i",
-                    str(video_path),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    scale_filter,
-                    "-q:v",
-                    "3",
-                    str(out_frame),
-                ],
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-            if proc.returncode != 0 or not out_frame.is_file() or out_frame.stat().st_size == 0:
+
+    # گام ۱: شکار خودکارِ کات‌های تغییر محصول در دست فروشنده با فیلتر صحنه‌ی ffmpeg
+    scene_pattern = str(out_dir / f"{stem}_sc%02d.jpg")
+    try:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video_path),
+                "-vf",
+                f"select='gt(scene,0.28)',{scale_filter}",
+                "-vsync",
+                "vfr",
+                "-frames:v",
+                str(max_frames),
+                "-q:v",
+                "3",
+                scene_pattern,
+            ],
+            capture_output=True,
+            timeout=25,
+            check=False,
+        )
+        for p in sorted(out_dir.glob(f"{stem}_sc*.jpg")):
+            if not p.is_file() or p.stat().st_size == 0:
                 continue
-            sha = hashlib.sha256(out_frame.read_bytes()).hexdigest()
+            sha = hashlib.sha256(p.read_bytes()).hexdigest()
             if sha in seen_sha:
-                out_frame.unlink(missing_ok=True)
+                p.unlink(missing_ok=True)
                 continue
             seen_sha.add(sha)
-            frames.append(out_frame)
-        except Exception:
-            continue
-    return frames
+            frames.append(p)
+            if len(frames) >= max_frames:
+                break
+    except Exception:
+        pass
+
+    # گام ۲: پر کردن بودجه‌ی باقیمانده با نقاط زمانی توزیع‌شده (برای ویدیوهای بدون کات ناگهانی)
+    if len(frames) < max_frames:
+        if max_frames == 1 or dur <= 1.0:
+            stamps = [max(0.1, dur * 0.25)]
+        else:
+            stamps = [
+                round(dur * (0.08 + 0.84 * i / (max_frames - 1)), 2) for i in range(max_frames)
+            ]
+        for idx, ts in enumerate(stamps, 1):
+            if len(frames) >= max_frames:
+                break
+            out_frame = out_dir / f"{stem}_kf{idx:02d}.jpg"
+            try:
+                proc = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-ss",
+                        str(ts),
+                        "-i",
+                        str(video_path),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        scale_filter,
+                        "-q:v",
+                        "3",
+                        str(out_frame),
+                    ],
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+                if proc.returncode != 0 or not out_frame.is_file() or out_frame.stat().st_size == 0:
+                    continue
+                sha = hashlib.sha256(out_frame.read_bytes()).hexdigest()
+                if sha in seen_sha:
+                    out_frame.unlink(missing_ok=True)
+                    continue
+                seen_sha.add(sha)
+                frames.append(out_frame)
+            except Exception:
+                continue
+    return frames[:max_frames]
 
 
 def extract_video_audio(video_path: Path, out_path: Path) -> Path | None:

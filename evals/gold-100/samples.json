@@ -1480,8 +1480,8 @@
       "data/media/aa/aa597bd153657653d14837df7f257fd49e7fc61221ca800d4b06e350285351cc.jpg"
     ],
     "category": "haircare",
-    "product_name": "برس باونس کرل",
-    "brand": null,
+    "product_name": "برس مو",
+    "brand": "باونس کرل",
     "price_toman": null,
     "stock_state": "unknown"
   },
@@ -1537,7 +1537,7 @@
       "data/media/be/bed362020986d8f5769dc29cdff5d73451fd61cac3d5595758dc88d0020b01a1.webp"
     ],
     "category": "makeup",
-    "product_name": "سایه چشم",
+    "product_name": "سایه چشم یونیکورن",
     "brand": null,
     "price_toman": 215000,
     "stock_state": "in_stock"
@@ -1609,8 +1609,8 @@
       "data/media/88/886b9888ece8dfd1564f5510e60372dbf7a4c084ca63c7cceac770afee007599.jpg"
     ],
     "category": "haircare",
-    "product_name": "برس گره باز کن",
-    "brand": null,
+    "product_name": "برس مو",
+    "brand": "باونس کرل",
     "price_toman": null,
     "stock_state": "unknown"
   },
@@ -1720,8 +1720,8 @@
       "data/media/53/53a9b47af7a547e7f951b6852da6e1f5e71e2602c4461cedbd4d182a7cfcb273.jpg"
     ],
     "category": "haircare",
-    "product_name": "برس تضمینی",
-    "brand": null,
+    "product_name": "برس مو",
+    "brand": "دکتر مورنینگ",
     "price_toman": null,
     "stock_state": "unknown"
   },
@@ -1738,7 +1738,7 @@
       "data/media/ae/aea64d83cadaf6f6c61458c7e57681b626fa88e8e5c7366f248c2d58dd5fadde.jpg"
     ],
     "category": "skincare",
-    "product_name": "ضد افتاب",
+    "product_name": "ضد افتاب +SPF50",
     "brand": "Sardel Paris",
     "spf": 50,
     "price_toman": null,
@@ -2042,7 +2042,7 @@
       "data/media/91/916cf6115f96d5f79d70d913840bc764ea20287cc7edf7106cf2b0857caca304.jpg"
     ],
     "category": "perfume",
-    "product_name": "ادکلن",
+    "product_name": "ادکلن Dylan Blue",
     "brand": "ورساچه",
     "price_toman": null,
     "stock_state": "on_request"
@@ -2114,7 +2114,7 @@
       "data/media/e2/e2062cbcf1aeb97bf33f4d3097628fd8ed19ca66cb80a446a5bd40327574bdfb.webp"
     ],
     "category": "makeup",
-    "product_name": "تینت",
+    "product_name": "تینت هویج",
     "brand": "کاتینکا",
     "price_toman": 53000,
     "stock_state": "in_stock"

@@ -245,9 +245,9 @@ CATEGORY_MAP: dict[str, str] = {
     "سرم مو": "haircare",
     "کرم مو": "haircare",
     "موس مو": "haircare",
-    "برس باونس کرل": "haircare",
     "برس فلکسی": "haircare",
-    "برس تضمینی": "haircare",
+    "برس اکستنشن": "haircare",
+    "برس گره باز کن": "haircare",
     "برس مو": "haircare",
     "اتو مو": "haircare",
     "اتومو": "haircare",
@@ -637,10 +637,23 @@ class ExtractionPipeline:
         cat = _guess_category(caption_text) or find_product_category(caption_text)
         raw_brand = find_brand(caption_text)
         raw_name = find_product_name(caption_text)
+        series = (
+            find_latin_series(caption_text)
+            if len(_split_collection_blocks(caption_text)) < 2
+            else None
+        )
         if cat is None and raw_brand is None and raw_name is None:
             final_name: str | None = None
+        elif raw_name:
+            final_name = (
+                f"{raw_name} {series}"
+                if series and series.lower() not in raw_name.lower()
+                else raw_name
+            )
+        elif series:
+            final_name = f"محصول {series}"
         else:
-            final_name = raw_name or _derive_title(caption_text)
+            final_name = _derive_title(caption_text)
         return {
             "price_toman": price,
             "old_price_toman": (signals.prices.old.value_toman if signals.prices.old else None),

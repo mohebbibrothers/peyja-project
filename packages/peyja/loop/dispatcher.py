@@ -335,6 +335,53 @@ async def learn_from_seller_echo(
         product.id,
         cand.value_toman,
     )
+    # حلقه‌ی خودیادگیری: ثبت تجربه‌ی تأییدشده‌ی فروشنده در experience_samples (فقط dev)
+    from peyja.learn.engine import record_echo_experience
+    from peyja.models import CaptionVersion, RawItem
+    from peyja.models import Evidence as EvModel
+
+    ev_src = (
+        (await session.execute(select(EvModel).where(EvModel.product_id == product.id).limit(1)))
+        .scalars()
+        .first()
+    )
+    cap_txt = product.title_fa or ""
+    if ev_src and ev_src.source_id:
+        raw_row = (
+            (
+                await session.execute(
+                    select(RawItem).where(RawItem.ig_id == ev_src.source_id).limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if raw_row is not None:
+            cv = (
+                (
+                    await session.execute(
+                        select(CaptionVersion)
+                        .where(CaptionVersion.raw_item_id == raw_row.id)
+                        .order_by(CaptionVersion.id.desc())
+                        .limit(1)
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if cv and cv.caption_text:
+                cap_txt = cv.caption_text
+    attrs = product.attributes if isinstance(product.attributes, dict) else {}
+    await record_echo_experience(
+        session,
+        account_id=ev.account_id,
+        product_id=product.id,
+        caption_text=cap_txt,
+        category=product.category,
+        brand=attrs.get("brand"),
+        product_name=attrs.get("product_name"),
+        price_toman=int(cand.value_toman),
+    )
     return {"product_id": product.id, "price_toman": int(cand.value_toman)}
 
 

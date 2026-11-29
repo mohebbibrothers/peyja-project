@@ -1277,5 +1277,93 @@ def gold_score(
         )
 
 
+@app.command("discover-lexicon")
+def discover_lexicon_cmd(
+    raw_file: Path = typer.Argument(..., exists=True, readable=True),
+    min_support: int = typer.Option(2, "--min-support"),
+    save_db: bool = typer.Option(False, "--save-db"),
+) -> None:
+    """کشف خودکار برندهای جدید خارج از واژگان (OOV) از پست‌های خام اینستاگرام."""
+    from peyja.learn.engine import discover_lexicon_candidates
+
+    rows = json.loads(raw_file.read_text(encoding="utf-8"))
+    if isinstance(rows, dict) and "items" in rows:
+        rows = rows["items"]
+    cands = discover_lexicon_candidates(rows, min_support=min_support)
+    payload = [
+        {
+            "kind": c.kind,
+            "term": c.term,
+            "normalized": c.normalized,
+            "support_count": c.support_count,
+            "seller_count": c.seller_count,
+            "contexts": c.contexts,
+        }
+        for c in cands
+    ]
+    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    if save_db and cands:
+
+        async def _save() -> None:
+            from sqlalchemy import select
+
+            from peyja.db import ensure_schema, get_session_factory
+            from peyja.models import LexiconCandidate
+
+            await ensure_schema()
+            factory = get_session_factory()
+            async with factory() as s:
+                for c in cands:
+                    existing = (
+                        await s.execute(
+                            select(LexiconCandidate).where(
+                                LexiconCandidate.normalized == c.normalized
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if existing is None:
+                        s.add(
+                            LexiconCandidate(
+                                kind=c.kind,
+                                term=c.term,
+                                normalized=c.normalized,
+                                support_count=c.support_count,
+                                seller_count=c.seller_count,
+                                contexts=c.contexts,
+                            )
+                        )
+                    else:
+                        existing.support_count = max(existing.support_count, c.support_count)
+                        existing.seller_count = max(existing.seller_count, c.seller_count)
+                await s.commit()
+
+        asyncio.run(_save())
+
+
+@app.command("active-queue")
+def active_queue_cmd(
+    raw_file: Path = typer.Argument(..., exists=True, readable=True),
+    limit: int = typer.Option(10, "--limit"),
+) -> None:
+    """انتخاب فعالِ فقط موارد مبهم/دارای برند جدید به‌جای برچسب‌زنی دستی کل کرال."""
+    from peyja.learn.engine import select_active_learning_queue
+
+    rows = json.loads(raw_file.read_text(encoding="utf-8"))
+    if isinstance(rows, dict) and "items" in rows:
+        rows = rows["items"]
+    queue = select_active_learning_queue(rows, max_items=limit)
+    payload = [
+        {
+            "id": q.id,
+            "uncertainty_score": q.uncertainty_score,
+            "reasons": q.reasons,
+            "seller": q.seller,
+            "offline_pred": q.offline_pred,
+        }
+        for q in queue
+    ]
+    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()
