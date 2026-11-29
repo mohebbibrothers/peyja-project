@@ -187,6 +187,7 @@ async def compute_seller_finance_pnl(
     aico_gmv = 0
     discounts = 0
     shipping_total = 0
+    buyer_fees_total = 0
     channel_fee_toman = 0
     gateway_fee_toman = 0
     rasta_fee_toman = 0
@@ -202,6 +203,7 @@ async def compute_seller_finance_pnl(
                 aico_gmv += tot
             discounts += int(o.discount_toman)
             shipping_total += int(o.shipping_toman)
+            buyer_fees_total += int(getattr(o, "buyer_fee_toman", 0) or 0)
             fee_r = float(ch_fees.get(o.channel, 0.0))
             channel_fee_toman += round(sub * fee_r)
             gateway_fee_toman += min(4_000, round(tot * ipg_fee_rate))  # سقف کارمزد شاپرکی
@@ -212,7 +214,13 @@ async def compute_seller_finance_pnl(
             refunded_or_disputed_toman += int(o.total_toman)
 
     net_seller_payout = max(
-        0, gmv - channel_fee_toman - gateway_fee_toman - rasta_fee_toman - escrow_held_toman
+        0,
+        gmv
+        - buyer_fees_total
+        - channel_fee_toman
+        - gateway_fee_toman
+        - rasta_fee_toman
+        - escrow_held_toman,
     )
     return {
         "page_id": page_id,
@@ -221,9 +229,11 @@ async def compute_seller_finance_pnl(
         "aico_gmv_toman": aico_gmv,
         "total_discounts_toman": discounts,
         "total_shipping_collected_toman": shipping_total,
+        "buyer_protection_fees_toman": buyer_fees_total,
         "channel_fees_toman": channel_fee_toman,
         "gateway_fees_toman": gateway_fee_toman,
-        "rasta_fees_toman": rasta_fee_toman,
+        "peyja_fees_toman": rasta_fee_toman,
+        "rasta_fees_toman": rasta_fee_toman,  # سازگاری با نسخه‌ی پیشین
         "escrow_held_toman": escrow_held_toman,
         "refunded_or_disputed_toman": refunded_or_disputed_toman,
         "net_available_payout_toman": net_seller_payout,

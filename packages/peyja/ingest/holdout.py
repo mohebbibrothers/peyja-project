@@ -168,6 +168,113 @@ def build_holdout_from_raw(
     }
 
 
+def build_holdout_batch3_from_db(
+    db_path: Path,
+    *,
+    gold_dir: Path,
+    out_candidates_path: Path,
+    out_sheet_path: Path,
+    target: int = 20,
+    max_per_seller: int = 3,
+    exclude_usernames: set[str] | None = None,
+) -> dict[str, Any]:
+    """استخراج خودکار بچ ۳ (`split=test` کاملاً کور) از آیتم‌های دیده‌نشده‌ی پایگاه‌داده (قانون ۵)."""
+    import sqlite3
+
+    if not db_path.exists():
+        return {"ok": False, "error": f"فایل پایگاه داده یافت نشد: {db_path}"}
+
+    gold_files = [
+        gold_dir / "samples.json",
+        gold_dir / "batch2-multimodal-gold.json",
+        gold_dir / "batch2-candidates.json",
+    ]
+    seen_captions: set[str] = set()
+    max_id_num = 99
+    for gf in gold_files:
+        if gf.exists():
+            data = json.loads(gf.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                for item in data:
+                    cap = str(item.get("caption") or "").strip()
+                    if cap:
+                        seen_captions.add(cap)
+                    sid = str(item.get("id") or "")
+                    if sid.startswith("gold-") and sid[5:].isdigit():
+                        max_id_num = max(max_id_num, int(sid[5:]))
+
+    excluded = {u.lower() for u in (exclude_usernames or {"farmashop_aras"})}
+    con = sqlite3.connect(str(db_path))
+    rows = con.execute(
+        """
+        SELECT ri.id, ri.ig_id, p.username, ri.raw
+        FROM raw_items ri
+        JOIN pages p ON p.id = ri.page_id
+        ORDER BY p.id, ri.id
+        """
+    ).fetchall()
+    media_rows = con.execute(
+        "SELECT raw_item_id, local_path FROM media_files WHERE local_path IS NOT NULL ORDER BY id"
+    ).fetchall()
+    con.close()
+
+    media_by_raw: dict[int, list[str]] = {}
+    for rid, lpath in media_rows:
+        media_by_raw.setdefault(int(rid), []).append(str(lpath))
+
+    raw_items: list[dict[str, Any]] = []
+    for rid, ig_id, uname, raw_json in rows:
+        raw_obj = json.loads(raw_json or "{}")
+        cap_val = raw_obj.get("caption")
+        cap = (
+            str(cap_val.get("text") or "").strip()
+            if isinstance(cap_val, dict)
+            else str(cap_val or "").strip()
+        )
+        if not cap or len(cap) < 20 or cap in seen_captions:
+            continue
+        if str(uname or "").lower() in excluded:
+            continue
+        imgs = media_by_raw.get(int(rid), [])
+        raw_items.append(
+            {
+                "username": uname,
+                "ig_media_id": str(ig_id),
+                "caption": cap,
+                "image_path": imgs[0] if imgs else None,
+                "image_paths": imgs,
+                "media_type": raw_obj.get("media_type"),
+                "carousel_count": len(imgs) if len(imgs) > 1 else 0,
+                "_tag": "batch3_unseen",
+            }
+        )
+
+    res = build_holdout_from_raw(
+        raw_items,
+        gold_path=gold_dir / "samples.json",
+        out_candidates_path=out_candidates_path,
+        out_sheet_path=out_sheet_path,
+        target=target,
+        max_per_seller=max_per_seller,
+        exclude_usernames=excluded,
+        calls_used=0,
+    )
+    # شماره‌گذاری بدون هم‌پوشانی از max_id_num + 1 به بعد + پاک‌سازی صریح برچسب‌های dev
+    if out_candidates_path.exists():
+        cand = json.loads(out_candidates_path.read_text(encoding="utf-8"))
+        for idx, item in enumerate(cand, start=max_id_num + 1):
+            item["id"] = f"gold-{idx:03d}"
+            item["split"] = "test"
+            item["notes"] = "بچ ۳ (holdout کاملاً کور — در انتظار برچسب‌زنی انسانی بدون مشاهده موتور)"
+        out_candidates_path.write_text(
+            json.dumps(cand, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        out_sheet_path.write_text(render_verification_html(cand), encoding="utf-8")
+        res["first_id"] = cand[0]["id"] if cand else None
+        res["last_id"] = cand[-1]["id"] if cand else None
+    return res
+
+
 async def discover_holdout_batch2(
     provider: BoxApiDataProvider,
     *,

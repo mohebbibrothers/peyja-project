@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from apps.api.agentic import router as agentic_router
 from apps.api.callback import router as callback_router
 from apps.api.catalog import router as catalog_router
 from apps.api.commerce import router as commerce_router
@@ -63,6 +64,9 @@ app.include_router(callback_router)  # بازگشت پس از ورود رسمی 
 app.include_router(catalog_router)  # کاتالوگ ایجنت‌فهم + ویترین + مانیفست UCP/MCP/XML
 app.include_router(commerce_router)  # تسویه، رزرو، ماشین حالت سفارش، MCP JSON-RPC، اعتماد
 app.include_router(seller_router)  # کنسول فروشنده، بریفینگ، بازیابی فروش، نردبان A0-A4 و صف دانش
+app.include_router(
+    agentic_router
+)  # پروتکل دوجانبه A2A، غرفه‌سازی M5، بازارچه‌ی پیجا و Metering ایجنت‌ها
 
 # مسیرهای سازگار با تنظیمات رایج داشبورد
 app.add_api_route("/webhook", boxapi_webhook, methods=["POST"], include_in_schema=False)
@@ -81,9 +85,12 @@ async def root() -> dict[str, str]:
         "docs": "/docs",
         "webhook": "/webhooks/boxapi",
         "catalog": "/catalog",
+        "marketplace": "/marketplace",
         "dashboard": "/dashboard",
         "api_catalog": "/api/catalog",
         "ucp": "/.well-known/ucp",
         "mcp": "/mcp",
+        "a2a": "/a2a",
+        "agent_card": "/.well-known/agent.json",
         "llms_txt": "/llms.txt",
     }

@@ -66,7 +66,7 @@ def test_gold_test_split_gates_when_holdout_exists() -> None:
 
 
 def test_gold_dataset_is_valid() -> None:
-    from peyja.evals import consistency_report, validate_gold
+    from peyja.evals import calibration_report, consistency_report, validate_gold
 
     samples = json.loads(GOLD_PATH.read_text(encoding="utf-8"))
     b2_path = GOLD_PATH.with_name("batch2-multimodal-gold.json")
@@ -74,7 +74,45 @@ def test_gold_dataset_is_valid() -> None:
     assert validate_gold(samples) == []
     assert validate_gold(b2) == []
     assert len(samples) >= 60
-    # قانون خطای انسانی (قوانین بلانقض): تضاد متقاطع خانواده/واژه در داده‌های طلایی ممنوع است
-    cons = consistency_report(samples + b2)
+    # یکتاسازی IDهای هم‌پوشان بین samples و batch2 پیش از بررسی سازگاری متقاطع (قانون خطای انسانی)
+    merged = list({str(x["id"]): x for x in (b2 + samples)}.values())
+    cons = consistency_report(merged)
     assert cons["term_conflicts"] == [], f"تضاد واژه: {cons['term_conflicts']}"
     assert cons["family_conflicts"] == [], f"تضاد خانواده: {cons['family_conflicts']}"
+
+    # قفل کالیبراسیون اعتماد (قانون ۵ و نقد C5): Brier <= 0.05 و ECE <= 0.15
+    preds = {}
+    for s in samples:
+        cap = s.get("caption") or ""
+        r = ExtractionPipeline.extract_signals_fa(cap)
+        r["products"] = ExtractionPipeline.extract_multi_fa(cap)
+        preds[s["id"]] = r
+    cal = calibration_report(samples, preds)
+    assert cal["brier_score"] <= 0.05, f"افت کالیبراسیون Brier: {cal['brier_score']}"
+    assert cal["ece"] <= 0.15, f"افت کالیبراسیون ECE: {cal['ece']}"
+
+
+def test_batch3_holdout_strict_law5_zero_leakage() -> None:
+    """قانون ۵: نمونه‌های batch3-candidates باید کور (`split=test`، بدون برچسب موتور و ۰٪ هم‌پوشانی با dev) باشند."""
+    b3_path = GOLD_PATH.with_name("batch3-candidates.json")
+    if not b3_path.is_file():
+        return
+    samples = json.loads(GOLD_PATH.read_text(encoding="utf-8"))
+    b2_path = GOLD_PATH.with_name("batch2-multimodal-gold.json")
+    b2 = json.loads(b2_path.read_text(encoding="utf-8")) if b2_path.is_file() else []
+    dev_caps = {str(x.get("caption") or "").strip() for x in (samples + b2)}
+    dev_ids = {str(x.get("id")) for x in (samples + b2)}
+
+    b3 = json.loads(b3_path.read_text(encoding="utf-8"))
+    assert len(b3) == 20
+    sellers = {str(x.get("source_username")) for x in b3}
+    assert len(sellers) >= 6
+    assert "farmashop_aras" not in sellers
+    for item in b3:
+        assert item["split"] == "test"
+        assert str(item["id"]) not in dev_ids
+        assert str(item.get("caption") or "").strip() not in dev_caps
+        assert item.get("price_toman") is None
+        assert item.get("category") is None
+        assert item.get("brand") is None
+        assert item.get("products") == []

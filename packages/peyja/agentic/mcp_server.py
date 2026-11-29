@@ -303,8 +303,13 @@ async def dispatch_mcp_jsonrpc(
     req: dict[str, Any],
     *,
     headers: dict[str, str] | None = None,
+    raw_body: bytes | None = None,
 ) -> dict[str, Any]:
-    """پیاده‌سازی کامل JSON-RPC 2.0 برای پروتکل MCP."""
+    """پیاده‌سازی کامل JSON-RPC 2.0 برای پروتکل MCP + کنترل امضای رمزنگاری RFC 9421 و Metering."""
+    import json
+
+    from peyja.agentic.a2a import verify_and_meter_agent_request
+
     rpc_id = req.get("id")
     method = str(req.get("method") or "")
     params = req.get("params") or {}
@@ -316,7 +321,7 @@ async def dispatch_mcp_jsonrpc(
             "id": rpc_id,
             "result": {
                 "protocolVersion": "2025-11-25",
-                "serverInfo": {"name": "peyja-mcp", "version": "0.5.0"},
+                "serverInfo": {"name": "peyja-mcp", "version": "0.6.0"},
                 "capabilities": {"tools": {"listChanged": False}},
                 "webBotAuth": bot_auth,
             },
@@ -333,6 +338,18 @@ async def dispatch_mcp_jsonrpc(
         args = params.get("arguments") or {}
         meta = _TOOL_META.get(name, {"permission_tier": "P0", "effect": "read"})
         try:
+            if headers:
+                eff_bytes = raw_body if raw_body is not None else json.dumps(req).encode("utf-8")
+                metered = await verify_and_meter_agent_request(
+                    session,
+                    headers=headers,
+                    method="POST",
+                    path="/mcp",
+                    body_bytes=eff_bytes,
+                    protocol="mcp",
+                    action=name,
+                )
+                bot_auth = {**bot_auth, **metered}
             data, page_id, verdict = await _exec_mcp_tool(session, name, args, bot_auth=bot_auth)
             await record_agent_audit(
                 session,

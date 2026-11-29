@@ -413,6 +413,9 @@ class Order(Base):
     subtotal_toman: Mapped[int] = mapped_column(BigInteger)
     discount_toman: Mapped[int] = mapped_column(BigInteger, default=0)
     shipping_toman: Mapped[int] = mapped_column(BigInteger, default=0)
+    buyer_fee_toman: Mapped[int] = mapped_column(
+        BigInteger, default=0
+    )  # کارمزد خدمات/حفاظت از خریدار (سمت ۳)
     total_toman: Mapped[int] = mapped_column(BigInteger)
     escrow_held: Mapped[bool] = mapped_column(Boolean, default=False)
     payment_ref: Mapped[str | None] = mapped_column(String(96), index=True)
@@ -456,4 +459,154 @@ class AgentActionAudit(Base):
     cost_micro_usd: Mapped[int] = mapped_column(Integer, default=0)
     replay_ref: Mapped[str] = mapped_column(String(96), index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ConversationMemory(Base):
+    """حافظه‌ی ۴-لایه‌ی ایجنت (L3 — §2.3 و §4.1): حالت لحظه‌ای، خلاصه مکالمه، مصنوعات و ترجیحات خریدار."""
+
+    __tablename__ = "conversation_memories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), index=True)
+    ig_user_id: Mapped[str] = mapped_column(String(96), index=True)
+    working_state: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    summary_fa: Mapped[str | None] = mapped_column(Text)
+    artifacts: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    buyer_preferences: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SemanticCacheEntry(Base):
+    """کش معنایی لایه ۲ در Cascade چهارمرحله‌ای (کاهش شدید هزینه و تأخیر پاسخ تکراری)."""
+
+    __tablename__ = "semantic_cache_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), index=True)
+    query_hash: Mapped[str] = mapped_column(String(64), index=True)
+    normalized_query: Mapped[str] = mapped_column(Text)
+    response_json: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    hit_count: Mapped[int] = mapped_column(Integer, default=0)
+    ttl_hours: Mapped[int] = mapped_column(Integer, default=24)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class OutboxMessage(Base):
+    """صف پایدار Offline-First (بخش ۱۵ سند نهایی — تاب‌آوری در قطعی اینترنت و اختلال API)."""
+
+    __tablename__ = "outbox_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    page_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    channel: Mapped[str] = mapped_column(
+        String(32), index=True
+    )  # dm|private_reply|marketplace|webhook
+    idempotency_key: Mapped[str] = mapped_column(String(96), unique=True, index=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    status: Mapped[str] = mapped_column(
+        String(16), default="pending", index=True
+    )  # pending|sent|failed|dead
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentClient(Base):
+    """ثبت‌نام، کلید رمزنگاری RFC 9421 و تعرفه‌ی مالی سیستم‌های ایجنتی خریدار (سمت ۴ درآمدی)."""
+
+    __tablename__ = "agent_clients"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(96), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    hmac_secret_enc: Mapped[str] = mapped_column(Text)  # رمزگذاری‌شده در TokenVault
+    tier: Mapped[str] = mapped_column(String(24), default="verified")  # public|verified|enterprise
+    rate_limit_rpm: Mapped[int] = mapped_column(Integer, default=120)
+    fee_per_call_toman: Mapped[int] = mapped_column(Integer, default=100)
+    fee_per_aico_toman: Mapped[int] = mapped_column(Integer, default=5_000)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentUsageLedger(Base):
+    """دفترکل مصرف و صورتحساب سیستم‌های ایجنتی + ضدتکرار (Anti-Replay Nonce)."""
+
+    __tablename__ = "agent_usage_ledger"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(96), index=True)
+    page_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    protocol: Mapped[str] = mapped_column(String(16), default="mcp")  # mcp|a2a|ucp
+    action: Mapped[str] = mapped_column(String(64))
+    nonce: Mapped[str | None] = mapped_column(String(96), unique=True, index=True)
+    fee_toman: Mapped[int] = mapped_column(Integer, default=0)
+    aico_converted: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class MarketplaceBooth(Base):
+    """غرفه‌سازی و توزیع کاتالوگ در پلتفرم‌ها (باسلام/ترب/ایمالز/تلگرام — سمت ۲ درآمدی)."""
+
+    __tablename__ = "marketplace_booths"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), index=True)
+    platform: Mapped[str] = mapped_column(
+        String(32), index=True
+    )  # basalam|torob|emalls|digikala|telegram
+    booth_handle: Mapped[str] = mapped_column(String(120))
+    booth_url: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(24), default="provisioned", index=True)
+    partner_commission_toman: Mapped[int] = mapped_column(BigInteger, default=150_000)
+    synced_skus_count: Mapped[int] = mapped_column(Integer, default=0)
+    attributed_gmv_toman: Mapped[int] = mapped_column(BigInteger, default=0)
+    last_synced_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BoothListing(Base):
+    """وضعیت هر SKU همگام‌شده درون یک غرفه‌ی بازارگاهی با قیمت کانال‌آگاه و قفل موجودی."""
+
+    __tablename__ = "booth_listings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    booth_id: Mapped[int] = mapped_column(
+        ForeignKey("marketplace_booths.id", ondelete="CASCADE"), index=True
+    )
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), index=True
+    )
+    variant_id: Mapped[int | None] = mapped_column(Integer)
+    external_sku_id: Mapped[str] = mapped_column(String(64), index=True)
+    channel_price_toman: Mapped[int] = mapped_column(BigInteger)
+    on_hand: Mapped[int | None] = mapped_column(Integer)
+    sync_status: Mapped[str] = mapped_column(String(24), default="synced")
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class NegotiationSession(Base):
+    """جلسه‌ی مذاکره‌ی دوجانبه‌ی ایجنت خریدار با ایجنت فروشنده (A2A Protocol)."""
+
+    __tablename__ = "negotiation_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), index=True)
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), index=True
+    )
+    variant_id: Mapped[int] = mapped_column(Integer)
+    buyer_agent_id: Mapped[str] = mapped_column(String(96), index=True)
+    seller_agent_id: Mapped[str] = mapped_column(String(96), default="peyja-seller-agent")
+    requested_qty: Mapped[int] = mapped_column(Integer, default=1)
+    requested_discount_pct: Mapped[float] = mapped_column(Float, default=0.0)
+    offered_price_toman: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(
+        String(24), default="open", index=True
+    )  # open|counter|accepted|rejected|escalated|converted
+    transcript: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, default=list)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

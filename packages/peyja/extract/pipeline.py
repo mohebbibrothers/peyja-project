@@ -788,10 +788,18 @@ class ExtractionPipeline:
 
         eff_conf = conf
         if price is None and eff_conf == 0.0:
-            if cat is not None and (raw_brand or raw_name):
-                eff_conf = 0.62
+            # اطمینانِ استخراج واقعی (جدا از دروازه‌ی قانون صفر روی route) برای کالیبراسیون دقیق‌تر ECE
+            if cat is not None and raw_brand and final_name:
+                eff_conf = 0.88
+            elif cat is not None and (raw_brand or final_name):
+                eff_conf = 0.82
             elif cat is not None:
-                eff_conf = 0.48
+                eff_conf = 0.72
+        eff_route = (
+            route_by_confidence(eff_conf, get_settings().extract_review_floor)
+            if price is not None
+            else ("review" if eff_conf >= get_settings().extract_review_floor else "reject")
+        )
         return {
             "price_toman": price,
             "old_price_toman": (signals.prices.old.value_toman if signals.prices.old else None),
@@ -804,7 +812,7 @@ class ExtractionPipeline:
             "stock_state": stock_state,
             "confidence": eff_conf,
             "method": method,
-            "route": route_by_confidence(eff_conf, get_settings().extract_review_floor),
+            "route": eff_route,
         }
 
     @staticmethod

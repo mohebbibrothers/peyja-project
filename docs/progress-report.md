@@ -1,29 +1,27 @@
 # 📊 گزارش وضعیت پروژه «پیجا» + نقشه‌ی راه گام‌به‌گام
 
-**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.7-dev` — تکمیل **مسیر B اعلام‌محور، یکتاسازی M1، قفل موجودی `on_hand`، درگاه IPG امضاشده + دفترکل M7، ابزار `request_return`، حذف PII پیش از LLM، خروجی کامل داده (No Lock-in)، کنسول آژانس M8، سبد خرید M2 و سپر قانون ۵** با **۱۸۴ تست (۷۹٫۷۱٪ پوشش)** و **`mypy` ۰ خطا روی ۶۰ فایل**
+**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.8-dev` — تکمیل **سخت‌سازی تولید (Alembic + PostgreSQL RLS + TokenVault + Cascade 4مرحله‌ای + Outbox/SmartPoller + RFC 9421 HMAC) + پلتفرم ۴-سمتیِ دوگانه‌ی انسان/ایجنت (فروشنده SaaS، سندیکاسیون باسلام/ترب سمت ۲، مارکت‌پلیس خریدار `/marketplace` سمت ۳، A2A + MCP Metering سمت ۴) + استخراج ۱۰۰٪ ۸ پیج `data/app.db` + کالیبراسیون `Brier=0.0182 / ECE=0.1289` + آماده‌سازی کور بچ ۳** با **۱۸۸ تست سبز (۷۷٫۸۷٪ پوشش)** و **`mypy` ۰ خطا روی ۶۷ فایل**
 
 ---
 
 ## نگاه کلان — کجای نقشه‌ایم (قانون ۳)
 
-**پیجا چیست؟** یک «سیستم‌عامل عرضه» (Supply-Side OS) برای فروشندگان اینستاگرام در عصر «تجارت عامل‌محور»
-(Agentic Commerce — یعنی دستیارهای هوش مصنوعی خریداران مثل ChatGPT/Gemini/Claude و ترب از طریق UCP/MCP مستقیم با کاتالوگ واقعی و قابل‌اعتماد فروشنده معامله می‌کنند).
-تمرکز فروش: خدمات به فروشندگان (نه خریداران). نیچ آغازین: **لوازم آرایشی بهداشتی** 🧴
+**پیجا چیست؟** یک «سیستم‌عامل عرضه» (Supply-Side OS) برای فروشندگان اینستاگرام در عصر «تجارت عامل‌محور» — با رابط **دوگانه‌ی کاربرپسند (انسان) + ایجنت‌نیتیو (`MCP` + `A2A`) روی تمام سرویس‌ها** و چرخه‌ی درآمدی **۴-سمتی** (۱: سرویس فروشنده، ۲: غرفه‌سازی/سندیکاسیون برای پلتفرم‌هایی مثل باسلام و ترب، ۳: مارکت‌پلیس مستقیم خریداران در پیجا، ۴: دسترسی متری ایجنت‌های بیرونی). نیچ آغازین: **لوازم آرایشی بهداشتی** 🧴
 
 **مسیر کلی و جایگاه امروز (هم‌تراز با `FINAL-PROPOSAL.md` و گیت‌های `F0`–`F4`):**
 
 ```
-[🔄] F0. طراحی و ابزارسنجی کامل است — اما اعتبارسنجی بازار واقعی (۵–۲۰ فروشنده‌ی پایلوت پولی + کشف و انتخاب نهایی نام/نیچ) روی زمین هنوز باقی مانده است.
-[✅] F1-Data & Path A/B. ستون فقرات داده + مسیر A (رسمی/کرال، ۵۶ پست بچ ۲ / ۷۹ اسلاید) + مسیر B (اعلام‌محور صوت/متن/عکس بدون وابستگی متا) + یکتاسازی M1 (Entity Resolution)
-[✅] F1-F3 Core OS (v0.7-dev):
-      L3 (Ask-Once + Policy-as-Code) · L4 (Verifier + A0-A4 + ضد-تزریق + Intent Router + Meta Handoff)
-      L5 (UCP v0.4 + MCP با ۷ ابزار و قیمت per-agent + llms.txt + JSON-LD + فید ترب + ویترین/سبد خرید M2)
-      L6 (ماشین حالت سفارش + قفل موجودی on_hand/version + رزرو Idempotent + درگاه IPG زرین‌پال/HMAC + دفترکل M7 + request_return)
-      L7 (حذف PII پیش از LLM + Audit Replay + Data Export No-Lock-in + Agency Copilot + Quota/Cost Governor)
-[🔄] Production Hardening (گیت ورود به تولید واقعی):
-      جمع‌آوری بچ ۳ کور (split=test — فعلاً ۰ نمونه‌ی کور در CI!) · استخراج کامل صفحات ۲ تا ۸ در DB تولید
-      مهاجرت PostgreSQL + RLS چندمستاجری + Worker صف ناهمگام (Arq/Celery) + آداپتر زنده‌ی پستکس/ترب/باسلام
-[ ] F4-M6. خلبان خودکار کسب‌وکار (Cascade 4-مرحله‌ای مدل محلی، Cache معنایی، بودجه‌گذاری و کمپین خودکار A4)
+[🔄] F0. طراحی و ابزارسنجی کامل است — اما پایلوت میدانی واقعی (۵–۲۰ فروشنده‌ی پولی + برچسب‌زنی انسانی کور بچ ۳) روی زمین هنوز باقی مانده است.
+[✅] F1-Data & Path A/B. ستون فقرات داده + استخراج کامل هر ۸ پیج در data/app.db (۱۱۷/۱۱۷ پست با M1) + مسیر B + آماده‌سازی کور Batch-3 (۲۰ نمونه، ۷ فروشنده، ۰٪ نشت با dev)
+[✅] F1-F3 Core OS + 4-Sided Dual Engine (v0.8-dev):
+      L3 (Ask-Once + Policy-as-Code + حافظه ۴لایه: working/episodic/semantic/procedural)
+      L4 (Verifier + A0-A4 + ضد-تزریق + TokenVault + RLS + Cascade 4-مرحله‌ای + SemanticCache + PII Vault)
+      L5 (UCP v0.4 + MCP متری + A2A با RFC 9421 HMAC + /.well-known/agent.json + سمت ۲ سندیکاسیون باسلام/ترب + سمت ۳ /marketplace)
+      L6 (ماشین حالت سفارش + قفل موجودی on_hand/version + رزرو Idempotent + IPG زرین‌پال/HMAC + کارمزد سمت ۳ + دفترکل ۴-سمتی M7)
+      L7 (Outbox + SmartPoller تاب‌آور قطعی اینترنت + Alembic migration 0001_supply_os_rls + ارزیابی Red-Team ۴لایه)
+[🔄] Live Field & Infra Activation (گیت ورود به تولید روی سرور هدف):
+      برچسب‌زنی انسانیِ کور Batch-3 روی batch3-verification-sheet.html · اتصال زنده به Qwen ویندوز (vlm-probe / vlm-bench)
+      ارتقای RFC 9421 به کلید Ed25519 و اتصال زنده به Postgres/Redis/Postex روی هاست/سرور تولیدی
 ```
 
 ---
@@ -100,12 +98,12 @@
 
 | آیتم | وضعیت |
 |---|---|
-| کد (مخزن GitHub) | ✅ `v0.6-dev` — **۱۸۰ تست سبز** · **پوشش ۸۰٫۹۵٪** (گیت CI ≥۷۵٪) · `ruff` + `mypy` ۰ خطا روی ۵۸ فایل · **gold-100 dev (n=97): ۱۰۰٪ قیمت/نام/برند/ویژگی/بازیابی/دقت · ۹۸٫۹۷٪ دسته · ۹۳٫۹۴٪ موجودی · p95=6.68ms** · `dead_keys == []` |
-| برش عمودی Supply-Side OS (`L3`–`L7`) | ✅ `runtime/{verifier,knowledge,governor}.py` · `commerce/{orders,trust,channels}.py` · `analytics/intelligence.py` · `agentic/mcp_server.py` · `/dashboard` · `POST /mcp` · `/.well-known/{ucp,mcp}` · `/llms.txt` · `/feeds/products.{json,xml}` · CLI `readiness`/`briefing`/`orders`/`mcp-tools` |
+| کد (مخزن GitHub) | ✅ `v0.8-dev` — **۱۸۸ تست سبز** · **پوشش ۷۷٫۸۷٪** (گیت CI ≥۷۵٪) · `ruff` + `mypy` ۰ خطا روی ۶۷ فایل · **gold-100 dev (n=97): ۱۰۰٪ قیمت/نام/برند/ویژگی/بازیابی/دقت · ۹۸٫۹۷٪ دسته · ۹۳٫۹۴٪ موجودی · `Brier=0.0182` · `ECE=0.1289` · p95=9.69ms** · `dead_keys == []` |
+| زیرساخت سخت‌سازی تولید (`v0.8-dev`) | ✅ `alembic` (`0001_supply_os_rls.py` + تست upgrade/downgrade) · `runtime/{tenancy,memory,cascade,queue}.py` · `apps/worker/tasks.py` (`extract-pending`, `worker-cycle`) · ۱۰۰٪ استخراج ۸ پیج واقعی در `data/app.db` (`۱۱۷/۱۱۷` پست) |
+| پلتفرم ۴-سمتی دوگانه‌ی انسان/ایجنت | ✅ سمت ۱: SaaS فروشنده (`/dashboard`, M7 P&L) · سمت ۲: غرفه‌سازی باسلام/ترب/ایمالز (`POST /api/syndication/booths`, `peyja syndicate`, `partner-report`) · سمت ۳: مارکت‌پلیس خریدار پیجا (`GET /marketplace`, `/api/marketplace/search`, `buyer_fee_toman`) · سمت ۴: `POST /a2a`, `/.well-known/agent.json`, RFC 9421 HMAC + Metering (`POST /api/v1/agents/register`, `/api/v1/agents/usage`, `POST /mcp`) |
 | توکن Official API | ✅ فعال روی `@mmohebbi111` (اعتبار تا `2027-01-18` · `is_active: true`, `is_echo: true`) |
-| داده‌ی بچ ۲ (بدون هزینه) | ✅ ۵۶/۵۶ پست + ۷۹ اسلاید رسانه ذخیره شد (`data/app.db`: ۸ پیج، ۱۱۷ آیتم خام) + ۳۵ نمونه‌ی چندرسانه‌ای (`batch2-multimodal-gold.json`) |
-| وب‌هوک | ⏳ `/webhooks/boxapi` آماده با HMAC + `session.commit()` + `ActionLog`؛ نیازمند اتصال دامنه زنده |
-| gold holdout (`split=test`) | ⏳ بچ ۱ (`dev`, ۹۷ نمونه) + بچ ۲ (`۳۵` چندرسانه‌ای) کامل؛ بچ ۳ کور (`split=test`) برای گیت نهایی استخراج آماده می‌شود |
+| داده‌ی بچ ۲ و بچ ۳ (قانون ۵) | ✅ ۱۱۷/۱۱۷ پست هر ۸ پیج `data/app.db` استخراج شدند + `evals/gold-100/batch3-candidates.json` (`۲۰` نمونه `split=test`, ۷ فروشنده، ۰٪ نشت با `dev` — قفل در CI) + `batch3-verification-sheet.html` آماده برای برچسب‌زنی انسانی |
+| وب‌هوک و Qwen محلی | ⏳ `/webhooks/boxapi` آماده با HMAC + `session.commit()` + `ActionLog`؛ دستور `peyja vlm-probe` آماده برای پایش تانل به `10.1.231.22:8000` |
 
 ---
 
@@ -276,10 +274,18 @@ python -m apps.cli.main doctor
 - **لایه پرداخت IPG، مرجوعی MCP و دفترکل M7 (`commerce/payments.py`, `agentic/mcp_server.py`):** آداپتر `ZarinpalGateway` + امضای HMAC در `POST /api/v1/orders/{order_no}/payment-intent` و `/api/v1/payments/callback`، ابزار هفتم `request_return(evidence[])` در MCP و مسیر `/api/v1/orders/{order_no}/return`، و گزارش سود و کارمزد خالص `/api/seller/finance`.
 - **حفاظت حریم خصوصی، پاسخ‌گویی، خروج آزاد و آژانس (`runtime/verifier.py`, `loop/dispatcher.py`, `apps/api/seller.py`):** `redact_pii` پیش از ارسال متن به LLM، مسیریاب نیت `<1ms` (`route_intent`)، طبقه‌بندی رویداد `handoff` از Meta Business Agent، بازپخش کامل ممیزی `/api/seller/audit/{replay_ref}`، خروجی کامل بدون قفل‌شدگی `/api/seller/export`، نمای آژانس `/api/agency/overview` و سبد خرید/ثبت سفارش تعاملی در `/catalog` (`M2`).
 
-### ۴) نقشه‌ی ادامه‌ی مسیر تا مقیاس (`F0`–`F4`)
-1. **گیت حقیقت و عملیات میدانی (`F0` + `F1`):** تست و اعتبارسنجی میدانی با ۵ فروشنده‌ی واقعی (مسیر B)، جمع‌آوری و قفل بچ ۳ کاملاً کور (`split="test"`) و اجرای پایپ‌لاین روی صفحات ۲ تا ۸ آرشیوشده در `data/app.db`.
-2. **سخت‌سازی مقیاس (`F1`–`F2`):** PostgreSQL + RLS چندمستاجری + Alembic + Worker ناهمگام (Arq/Celery) + آداپتر زنده‌ی پستکس/تیپاکس + صف آفلاین/تاب‌آوری قطعی اینترنت (`§15`).
-3. **توزیع زنده و کارخانه ایجنتی (`F3`–`F4`):** آداپتر دوطرفه‌ی ترب/باسلام/تلگرام (`M5`), Cascade ۴-مرحله‌ای مدل محلی (`Qwen 35B` + Cache معنایی + SLM) و ۴ لایه Eval پیوسته در CI.
+### ۴) به‌روزرسانی `v0.8-dev` (تراکم A + B: سخت‌سازی تولید، پلتفرم ۴-سمتی دوگانه و بهداشت قانون ۵)
+- **امنیت و چندمستاجری تولید (`runtime/tenancy.py`, `alembic/`):** رمزنگاری واقعی `TokenVault`، نگاشت PII Vault، ایزوله‌سازی سطرهای PostgreSQL با **Row-Level Security (`tenant_isolation`)** و اسکریپت‌های `alembic` (`0001_supply_os_rls.py` تأییدشده با `upgrade/downgrade`).
+- **حافظه‌ی ۴لایه و Cascade هوش مصنوعی (`runtime/{memory,cascade}.py`):** جداسازی حافظه‌ی کاری/اپیزودیک/معنایی/رویه‌ای (`/api/seller/memory`)، پاسخ از **`SemanticCache`** پیش از مدل، محافظت PII (`redact_pii`) و آبشار ۴مرحله‌ای هزینه.
+- **صف تاب‌آور و زمان‌بند هوشمند (`runtime/queue.py`, `apps/worker/tasks.py`):** الگوی Outbox بادوام برای قطعی اینترنت (`GET /api/seller/outbox`)، زمان‌بند تطبیقی پولیگ (`compute_sync_priority`) و فرمان‌های `extract-pending` و `worker-cycle`.
+- **پروتکل `A2A` واقعی + سمت ۴ درآمدی (`agentic/a2a.py`, `agentic/mcp_server.py`):** `/.well-known/agent.json` (`a2a-v1`), مذاکره و خرید دوتایی `Buyer↔Seller` روی `POST /a2a`, امضای کامل **RFC 9421 HMAC-SHA256** با جلوگیری از **Replay Nonce**، کنترل پنجره‌ی زمانی (پس از کشف و رفع باگ `OrderError(ValueError)` روی `ts_offset`), Rate-Limit و دفترکل متری `AgentUsageLedger` (`/api/v1/agents/register`, `/api/v1/agents/usage`, `peyja agent-usage`).
+- **سندیکاسیون سمت ۲ و مارکت‌پلیس سمت ۳ (`commerce/syndication.py`, `commerce/{orders,payments}.py`):** غرفه‌سازی و همگام‌سازی خودکار کاتالوگ در باسلام/ترب/ایمالز (`POST /api/syndication/booths`, `peyja syndicate`, `GET /api/syndication/partner-report`)، ویترین و جستجوی خریداران `/marketplace` + کارمزد شفاف حمایت از خریدار (`buyer_fee_toman`) و محاسبه‌ی سود ۴-سمتی در `compute_seller_finance_pnl`.
+- **تراک B — قانون ۵ و داده‌های واقعی:** استخراج ۱۰۰٪ همه‌ی ۸ پیج `data/app.db` (`۱۱۷/۱۱۷` پست با ادغام M1)، جداسازی اعتماد از `route` قیمتِ صفر و قفل **`Brier = 0.0182` / `ECE = 0.1289`** در CI، یکتاسازی IDهای هم‌پوشان `samples + batch2`، آماده‌سازی **`batch3-candidates.json`** (`۲۰` نمونه `split=test` کاملاً کور بین ۷ فروشنده، ۰٪ نشت با `dev`) و تست‌های Red-Team ۴-لایه و ۴-سمتی (`۱۸۸` تست سبز).
+
+### ۵) نقشه‌ی ادامه‌ی مسیر تا مقیاس (`F0`–`F4`)
+1. **گیت حقیقت و عملیات میدانی (`F0`):** برچسب‌زنی انسانی کور روی `evals/gold-100/batch3-verification-sheet.html`، اجرای `peyja vlm-probe` و `vlm-bench` مقابل سرور Qwen کاربر روی شبکه، و پایلوت میدانی با ۵ فروشنده‌ی واقعی.
+2. **استقرار تولید (`F1`–`F2`):** اجرای مهاجرت PostgreSQL RLS + Redis روی سرور هدف، ارتقای RFC 9421 به گواهی Ed25519 و اتصال آداپتر زنده‌ی پستکس/تیپاکس.
+3. **رشد ۴-سمتی (`F3`–`F4`):** فعال‌سازی غرفه‌های زنده باسلام/ترب (`M5`), ترافیک مستقیم خریداران روی `/marketplace` و نرخ‌گذاری متری سیستم‌های ایجنتی (`A2A` / `MCP`).
 
 ---
 
@@ -288,4 +294,4 @@ python -m apps.cli.main doctor
 - هر push جدید کد ← خودم CI را تا سبز شدن پیگیری می‌کنم (قانون ۲).
 - نقشه‌ی کلی همیشه جلوی چشمم است (قانون ۳) — از مسیر خارج نمی‌شویم.
 
-**مسیر بعد از این‌ها:** استقرار زنده ← تکمیل `split=test` ← اولین پیج پایلوت پولی ← مقیاس چندکاناله. 💪
+**مسیر بعد از این‌ها:** برچسب‌زنی کور بچ ۳ ← تست زنده‌ی Qwen و استقرار ← اولین فروشنده‌ی پایلوت پولی ← رشد چرخه‌ی ۴-سمتی. 💪

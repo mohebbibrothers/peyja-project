@@ -48,6 +48,7 @@ class CheckoutReq(BaseModel):
     agent_id: str | None = None
     agent_initiated: bool = True
     discount_pct: float = Field(default=0.0, ge=0.0, le=50.0)
+    buyer_fee_pct: float = Field(default=0.0, ge=0.0, le=10.0)
     idempotency_key: str | None = None
 
 
@@ -87,14 +88,19 @@ class ReturnReq(BaseModel):
 @router.post("/mcp")
 async def mcp_jsonrpc_endpoint(request: Request) -> dict[str, Any]:
     """سرور استاندارد MCP JSON-RPC 2.0 برای کشف، رزرو و ثبت سفارش توسط ایجنت‌های خریدار."""
+    import json
+
+    raw_body = await request.body()
     try:
-        body = await request.json()
+        body = json.loads(raw_body)
     except ValueError:
         raise HTTPException(status_code=400, detail="بدنه باید JSON معتبر باشد") from None
     await ensure_schema()
     factory = get_session_factory()
     async with factory() as session:
-        resp = await dispatch_mcp_jsonrpc(session, body, headers=dict(request.headers))
+        resp = await dispatch_mcp_jsonrpc(
+            session, body, headers=dict(request.headers), raw_body=raw_body
+        )
         await session.commit()
     return resp
 
@@ -151,6 +157,7 @@ async def post_checkout(req: CheckoutReq) -> dict[str, Any]:
                 agent_id=req.agent_id,
                 agent_initiated=req.agent_initiated,
                 discount_pct=req.discount_pct,
+                buyer_fee_pct=req.buyer_fee_pct,
                 idempotency_key=req.idempotency_key,
             )
             await session.commit()

@@ -1516,5 +1516,115 @@ def finance_cmd(page_id: int = typer.Option(1, "--page-id")) -> None:
     typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
 
 
+@app.command("vlm-probe")
+def vlm_probe_cmd() -> None:
+    """بررسی سریع دسترسی زنده به مدل محلی Qwen (روی ویندوز/WireGuard) و مسیرهای API."""
+    import httpx as _httpx
+
+    from peyja.config import get_settings
+
+    settings = get_settings()
+    base = settings.qwen_base_url
+    target = base.rstrip("/") + "/models"
+    out: dict[str, object] = {"llm_url": base, "model": settings.qwen_model, "reachable": False}
+    try:
+        r = _httpx.get(target, timeout=5.0)
+        out["status_code"] = r.status_code
+        out["reachable"] = r.status_code == 200
+        out["preview"] = r.text[:240]
+    except Exception as err:
+        out["error"] = f"{type(err).__name__}: {err}"
+    typer.echo(json.dumps(out, ensure_ascii=False, indent=2))
+
+
+@app.command("syndicate")
+def syndicate_cmd(
+    page_id: int = typer.Option(1, "--page-id"),
+    platform: str = typer.Option("basalam", "--platform"),
+    handle: str = typer.Option(..., "--handle"),
+) -> None:
+    """ساخت و همگام‌سازی غرفه‌ی فروشنده در باسلام/ترب/ایمالز/تلگرام (سمت ۲ درآمدی)."""
+    from peyja.commerce.syndication import provision_marketplace_booth, sync_booth_catalog
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            booth = await provision_marketplace_booth(
+                s, page_id=page_id, platform=platform, booth_handle=handle
+            )
+            res = await sync_booth_catalog(s, booth.id)
+            await s.commit()
+            return res
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("partner-report")
+def partner_report_cmd() -> None:
+    """گزارش افزایش غرفه و سهم درآمد پیجا از پلتفرم‌های مقصد (M5)."""
+    from peyja.commerce.syndication import compute_partner_revenue_report
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            return await compute_partner_revenue_report(s)
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("agent-usage")
+def agent_usage_cmd() -> None:
+    """گزارش مصرف و درآمد سیستم‌های ایجنتی بیرونی (سمت ۴)."""
+    from peyja.agentic.a2a import get_agent_billing_summary
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            return await get_agent_billing_summary(s)
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("extract-pending")
+def extract_pending_cmd() -> None:
+    """اجرای استخراج روی تمام پیج‌هایی که هنوز محصول استخراج‌شده ندارند (مثل صفحات ۲ تا ۸)."""
+    from apps.worker.tasks import extract_all_pending_pages
+
+    typer.echo(json.dumps(asyncio.run(extract_all_pending_pages()), ensure_ascii=False, indent=2))
+
+
+@app.command("worker-cycle")
+def worker_cycle_cmd() -> None:
+    """اجرای یک چرخه‌ی زمان‌بند هوشمند + جاروگر TTL + ارسال Outbox."""
+    from apps.worker.tasks import run_scheduled_cycle
+
+    typer.echo(json.dumps(asyncio.run(run_scheduled_cycle()), ensure_ascii=False, indent=2))
+
+
+@app.command("holdout-batch3")
+def holdout_batch3_cmd(
+    db_path: Path = typer.Option(Path("data/app.db"), "--db"),
+    gold_dir: Path = typer.Option(Path("evals/gold-100"), "--gold-dir"),
+    target: int = typer.Option(20, "--target"),
+) -> None:
+    """آماده‌سازی دسته‌ی تست کاملاً کور (Batch-3 Holdout — قانون ۵) از پست‌های دیده‌نشده‌ی DB."""
+    from peyja.ingest.holdout import build_holdout_batch3_from_db
+
+    res = build_holdout_batch3_from_db(
+        db_path,
+        gold_dir=gold_dir,
+        out_candidates_path=gold_dir / "batch3-candidates.json",
+        out_sheet_path=gold_dir / "batch3-verification-sheet.html",
+        target=target,
+    )
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()

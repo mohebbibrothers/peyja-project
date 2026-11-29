@@ -19,6 +19,7 @@ _INCREMENTAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("products", "canonical_key", "VARCHAR(160)"),
     ("variants", "on_hand", "INTEGER"),
     ("variants", "version", "INTEGER NOT NULL DEFAULT 1"),
+    ("orders", "buyer_fee_toman", "BIGINT NOT NULL DEFAULT 0"),
 )
 
 

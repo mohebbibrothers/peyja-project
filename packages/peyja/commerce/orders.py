@@ -53,8 +53,9 @@ def compute_order_totals(
     buyer_city: str,
     policy: SellerPolicy,
     discount_pct: float = 0.0,
+    buyer_fee_pct: float = 0.0,
 ) -> dict[str, int]:
-    """محاسبه‌ی ۱۰۰٪ قطعی سبد خرید، تخفیف کریدوری و کرایه‌ی ارسال (هرگز توسط LLM محاسبه نمی‌شود)."""
+    """محاسبه‌ی ۱۰۰٪ قطعی سبد خرید، تخفیف کریدوری، کرایه‌ی ارسال و کارمزد حفاظت خریدار (هرگز توسط LLM)."""
     if unit_price_toman <= 0:
         raise OrderError("invalid_price", "قیمت واحد نامعتبر است.")
     if quantity <= 0 or quantity > 100:
@@ -69,6 +70,8 @@ def compute_order_totals(
     subtotal = int(unit_price_toman) * int(quantity)
     discount_toman = round(subtotal * (req_disc / 100.0))
     net_subtotal = subtotal - discount_toman
+    eff_buyer_fee_pct = max(0.0, min(10.0, float(buyer_fee_pct)))
+    buyer_fee_toman = round(net_subtotal * (eff_buyer_fee_pct / 100.0))
 
     free_thr = policy.free_shipping_threshold_toman
     if free_thr is not None and net_subtotal >= int(free_thr):
@@ -82,7 +85,8 @@ def compute_order_totals(
         "subtotal_toman": subtotal,
         "discount_toman": discount_toman,
         "shipping_toman": shipping,
-        "total_toman": net_subtotal + shipping,
+        "buyer_fee_toman": buyer_fee_toman,
+        "total_toman": net_subtotal + shipping + buyer_fee_toman,
     }
 
 
@@ -232,6 +236,7 @@ async def create_order(
     agent_id: str | None = None,
     agent_initiated: bool = True,
     discount_pct: float = 0.0,
+    buyer_fee_pct: float = 0.0,
     idempotency_key: str | None = None,
 ) -> Order:
     """ثبت سفارش Idempotent با محاسبه‌ی قطعی، قید کریدور تخفیف و ثبت OrderEvent."""
@@ -296,6 +301,7 @@ async def create_order(
         buyer_city=buyer_city,
         policy=policy,
         discount_pct=discount_pct,
+        buyer_fee_pct=buyer_fee_pct,
     )
     initial_status = (
         "draft" if (agent_initiated and policy.autonomy_level == "A1") else "awaiting_payment"
@@ -317,6 +323,7 @@ async def create_order(
         subtotal_toman=totals["subtotal_toman"],
         discount_toman=totals["discount_toman"],
         shipping_toman=totals["shipping_toman"],
+        buyer_fee_toman=totals["buyer_fee_toman"],
         total_toman=totals["total_toman"],
         escrow_held=bool(policy.escrow_enabled),
         idempotency_key=idem,
@@ -446,6 +453,7 @@ def serialize_order(order: Order, events: Sequence[OrderEvent] | None = None) ->
         "subtotal_toman": order.subtotal_toman,
         "discount_toman": order.discount_toman,
         "shipping_toman": order.shipping_toman,
+        "buyer_fee_toman": int(getattr(order, "buyer_fee_toman", 0) or 0),
         "total_toman": order.total_toman,
         "escrow_held": order.escrow_held,
         "payment_ref": order.payment_ref,
