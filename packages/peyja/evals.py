@@ -419,6 +419,31 @@ def score(gold: list[dict[str, Any]], preds: dict[str, dict[str, Any]]) -> dict[
     return result
 
 
+def bench_offline_latency(
+    samples: list[dict[str, Any]],
+    extractor: Any,
+) -> dict[str, float]:
+    """بنچمارک تأخیر موتور آفلاین (میلی‌ثانیه در هر پست) — گیت ضد ReDoS و گلوگاه CPU."""
+    import time
+
+    lat_ms: list[float] = []
+    for s in samples:
+        cap = str(s.get("caption") or "")
+        t0 = time.perf_counter()
+        extractor(cap)
+        lat_ms.append((time.perf_counter() - t0) * 1000.0)
+    if not lat_ms:
+        return {"n": 0, "p50_ms": 0.0, "p95_ms": 0.0, "max_ms": 0.0}
+    lat_ms.sort()
+    n = len(lat_ms)
+    return {
+        "n": float(n),
+        "p50_ms": round(lat_ms[int(0.5 * (n - 1))], 3),
+        "p95_ms": round(lat_ms[min(n - 1, int(0.95 * n))], 3),
+        "max_ms": round(lat_ms[-1], 3),
+    }
+
+
 def validate_gold(samples: list[dict[str, Any]]) -> list[str]:
     """اعتبارسنجی خودِ مجموعه‌ی طلایی — پیش از هر نمره‌ای باید سالم باشد."""
     issues: list[str] = []

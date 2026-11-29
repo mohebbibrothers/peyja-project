@@ -16,7 +16,18 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from peyja.extract.catalog import canonical_brand, find_brand, fold
-from peyja.models import Evidence, Offer, Page, Product, Variant, utcnow
+from peyja.models import (
+    CaptionVersion,
+    Evidence,
+    ExperienceSample,
+    LexiconCandidate,
+    Offer,
+    Page,
+    Product,
+    RawItem,
+    Variant,
+    utcnow,
+)
 
 _QUERY_STOP = {
     "سلام",
@@ -324,6 +335,72 @@ async def review_catalog_product(
             verified_at=utcnow(),
         )
     )
+    if action == "confirm":
+        # ثبت تجربه‌ی واقعیِ تأییدشده توسط فروشنده در حافظه‌ی self-learning (فقط split=dev)
+        ev_orig = (
+            (
+                await session.execute(
+                    select(Evidence)
+                    .where(Evidence.product_id == product.id, Evidence.method != "human_review")
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        cap_txt = product.title_fa or ""
+        if ev_orig and ev_orig.source_id:
+            raw_row = (
+                (
+                    await session.execute(
+                        select(RawItem).where(RawItem.ig_id == ev_orig.source_id).limit(1)
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if raw_row is not None:
+                cv = (
+                    (
+                        await session.execute(
+                            select(CaptionVersion)
+                            .where(CaptionVersion.raw_item_id == raw_row.id)
+                            .order_by(CaptionVersion.id.desc())
+                            .limit(1)
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if cv and cv.caption_text:
+                    cap_txt = cv.caption_text
+        attrs = dict(product.attributes or {})
+        eff_price = price_toman
+        if eff_price is None and offer_id is not None:
+            off_row = (
+                await session.execute(select(Offer).where(Offer.id == offer_id))
+            ).scalar_one_or_none()
+            if off_row is not None:
+                eff_price = off_row.price_minor
+        if cap_txt.strip():
+            session.add(
+                ExperienceSample(
+                    source="active_verified",
+                    split="dev",
+                    account_id=str(product.page_id),
+                    product_id=product.id,
+                    caption_text=cap_txt,
+                    category=product.category,
+                    truth={
+                        "category": product.category,
+                        "brand": attrs.get("brand"),
+                        "product_name": attrs.get("product_name"),
+                        "price_toman": eff_price,
+                        "stock_state": "in_stock" if eff_price else "unknown",
+                    },
+                    confidence=1.0,
+                )
+            )
     await session.flush()
     items = await query_catalog(session, limit=500)
     for it in items:
@@ -332,9 +409,60 @@ async def review_catalog_product(
     return {"id": product.id, "status": product.status, "verified": product.status == "confirmed"}
 
 
-async def answer_product_query(session: AsyncSession, query_text: str) -> dict[str, Any]:
-    """تولید پیش‌نویس پاسخ DM با اتکا به کاتالوگ و قانون صفر (بدون ادعای قیمت تأییدنشده)."""
-    matches = await query_catalog(session, q=query_text, include_rejected=False, limit=5)
+async def lookup_products_by_media_id(
+    session: AsyncSession, media_id: str, *, include_rejected: bool = False
+) -> list[dict[str, Any]]:
+    """پیدا کردن دقیق محصولاتِ متعلق به یک پستِ اینستاگرامی از روی `media_id`."""
+    if not media_id:
+        return []
+    ev_pids = (
+        (
+            await session.execute(
+                select(Evidence.product_id)
+                .where(Evidence.source_id == str(media_id), Evidence.product_id.is_not(None))
+                .distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    target_ids = {int(pid) for pid in ev_pids if pid is not None}
+    if not target_ids:
+        return []
+    catalog = await query_catalog(session, include_rejected=include_rejected, limit=500)
+    return [it for it in catalog if int(it["id"]) in target_ids]
+
+
+async def answer_product_query(
+    session: AsyncSession, query_text: str, *, media_id: str | None = None
+) -> dict[str, Any]:
+    """تولید پیش‌نویس پاسخ DM/کامنت با اتکا به کاتالوگ، `media_id` پست و قانون صفر."""
+    matches: list[dict[str, Any]] = []
+    if media_id:
+        post_items = await lookup_products_by_media_id(session, media_id)
+        if post_items:
+            q_toks = [
+                t
+                for t in re.split(r"\s+", fold(query_text))
+                if len(t) >= 2 and t not in _QUERY_STOP
+            ]
+            if q_toks and len(post_items) > 1:
+                scored = sorted(
+                    post_items,
+                    key=lambda it: sum(
+                        _token_hits(
+                            tok,
+                            fold(f"{it.get('title_fa') or ''} {it.get('brand') or ''}"),
+                        )
+                        for tok in q_toks
+                    ),
+                    reverse=True,
+                )
+                matches = scored[:5]
+            else:
+                matches = post_items[:5]
+    if not matches:
+        matches = await query_catalog(session, q=query_text, include_rejected=False, limit=5)
     if not matches:
         return {"matched": False, "items": [], "reply_text": None}
 
@@ -360,6 +488,68 @@ async def answer_product_query(session: AsyncSession, query_text: str) -> dict[s
             "چون قیمت/موجودی این کالا در انتظار تأیید نهایی فروشنده است، به‌زودی دقیق پاسخ می‌دهیم."
         )
     return {"matched": True, "items": matches, "reply_text": reply}
+
+
+async def collect_catalog_price_alerts(
+    session: AsyncSession, *, limit: int = 50
+) -> list[dict[str, Any]]:
+    """استخراج هشدارهای تغییر/افت قیمت از نسخه‌های کپشن (دارایی هوش رقابتی فروشنده)."""
+    from peyja.extract.price_history import detect_price_changes
+
+    items = (
+        await session.execute(select(RawItem, Page.username).join(Page, Page.id == RawItem.page_id))
+    ).all()
+    alerts: list[dict[str, Any]] = []
+    for raw_item, seller in items:
+        versions = (
+            (
+                await session.execute(
+                    select(CaptionVersion)
+                    .where(CaptionVersion.raw_item_id == raw_item.id)
+                    .order_by(CaptionVersion.captured_at.asc(), CaptionVersion.id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(versions) < 2:
+            continue
+        changes = detect_price_changes([(v.captured_at, v.caption_text) for v in versions])
+        for ch in changes:
+            if ch.kind == "first_seen":
+                continue
+            alerts.append(
+                {
+                    "ig_id": raw_item.ig_id,
+                    "seller": seller,
+                    "kind": ch.kind,
+                    "old_price_toman": ch.old_price,
+                    "new_price_toman": ch.new_price,
+                    "delta_pct": ch.delta_pct,
+                    "at": ch.at.isoformat(),
+                }
+            )
+    alerts.sort(key=lambda a: str(a["at"]), reverse=True)
+    return alerts[:limit]
+
+
+async def get_learning_stats(session: AsyncSession) -> dict[str, Any]:
+    """خلاصه‌ی زنده‌ی خودیادگیریِ بسته‌حلقه، کاندیدهای OOV و سلامت کاتالوگ."""
+    exps = (await session.execute(select(ExperienceSample))).scalars().all()
+    by_source: dict[str, int] = {}
+    for e in exps:
+        by_source[e.source] = by_source.get(e.source, 0) + 1
+    cands = (await session.execute(select(LexiconCandidate))).scalars().all()
+    prods = (await session.execute(select(Product))).scalars().all()
+    return {
+        "experience_total": len(exps),
+        "experience_by_source": by_source,
+        "lexicon_candidates_pending": sum(1 for c in cands if c.status == "pending"),
+        "lexicon_candidates_total": len(cands),
+        "products_total": len(prods),
+        "products_confirmed": sum(1 for p in prods if p.status == "confirmed"),
+        "products_candidate": sum(1 for p in prods if p.status == "candidate"),
+    }
 
 
 def render_storefront_html(

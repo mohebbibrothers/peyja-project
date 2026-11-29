@@ -288,6 +288,39 @@ CATEGORY_FAMILY = {
     "موها": "haircare",
 }
 
+_IN_STOCK_RE = re.compile(
+    r"(?<![A-Za-z\u0600-\u06ff])موجود(?:ه|ن|ند|است|شد|یم|ین)?(?![A-Za-z\u0600-\u06ff])|شارژ\s*شد"
+)
+_OUT_OF_STOCK_RE = re.compile(r"(?:ناموجود|اتمام\s*موجودی|تمام\s*شد)")
+_EXPLICIT_PRICE_ON_REQUEST_RE = re.compile(
+    r"توافقی|تماس\s*بگیر|قیمت[^.\n]{0,28}(?:دایرکت|پیوی|پیام)|"
+    r"(?:دایرکت|پیوی|کامنت)[^.\n]{0,28}قیمت|(?:کلمه|واژه).{0,24}کامنت\s*کن"
+)
+
+
+def _infer_stock_state(
+    caption_text: str,
+    *,
+    has_price: bool,
+    on_request: bool,
+    vlm_stock: str | None = None,
+) -> str:
+    """استنباط وضعیت موجودی: قیمت ← ناموجود ← استعلام قیمت ← موجود صریح (حتی کنار ایموجی ✅) ← سفارشی."""
+    if has_price:
+        return "in_stock"
+    folded_cap = _fold_fa((caption_text or "").replace("\u200c", " "))
+    if _OUT_OF_STOCK_RE.search(folded_cap):
+        return "out_of_stock"
+    if _EXPLICIT_PRICE_ON_REQUEST_RE.search(folded_cap):
+        return "on_request"
+    if _IN_STOCK_RE.search(folded_cap):
+        return "in_stock"
+    if on_request:
+        return "on_request"
+    if vlm_stock and vlm_stock != "unknown":
+        return vlm_stock
+    return "unknown"
+
 
 class ExtractionPipeline:
     def __init__(self, session: AsyncSession, ai: AiProvider | None = None):
@@ -454,14 +487,11 @@ class ExtractionPipeline:
             )
             if v_str not in sizes:
                 sizes.append(v_str)
-        stock_state = (
-            "in_stock"
-            if price_toman
-            else (
-                "on_request"
-                if signals.prices.on_request
-                else (vlm.stock_state if vlm else "unknown")
-            )
+        stock_state = _infer_stock_state(
+            caption_text,
+            has_price=bool(price_toman),
+            on_request=signals.prices.on_request,
+            vlm_stock=vlm.stock_state if vlm else None,
         )
 
         # ── فهرستِ محصولات: چندمحصوله‌ی VLM ← یا چندمحصوله‌ی آفلاین ← یا تک‌محصوله ──
@@ -698,20 +728,11 @@ class ExtractionPipeline:
             final_name = f"محصول {series}"
         else:
             final_name = _derive_title(caption_text)
-        folded_cap = _fold_fa((caption_text or "").replace("\u200c", " "))
-        if price:
-            stock_state = "in_stock"
-        elif re.search(r"(?:ناموجود|اتمام\s*موجودی|تمام\s*شد)", folded_cap):
-            stock_state = "out_of_stock"
-        elif signals.prices.on_request:
-            stock_state = "on_request"
-        elif re.search(
-            r"(?:^|\s)موجود(?:ه|ن|ند|است|شد)?(?:\s|$)|شارژ\s*شد",
-            folded_cap,
-        ):
-            stock_state = "in_stock"
-        else:
-            stock_state = "unknown"
+        stock_state = _infer_stock_state(
+            caption_text,
+            has_price=bool(price),
+            on_request=signals.prices.on_request,
+        )
 
         eff_conf = conf
         if price is None and eff_conf == 0.0:
@@ -918,11 +939,20 @@ class ExtractionPipeline:
         if vid_candidates:
             from peyja.ingest.video import process_video_item
 
+            asr_url, asr_key = self.settings.effective_asr_url_and_key()
             for vp in vid_candidates[:2]:
-                vres = await process_video_item(vp, vp.parent / f"{vp.stem}_frames", max_frames=6)
+                vres = await process_video_item(
+                    vp,
+                    vp.parent / f"{vp.stem}_frames",
+                    max_frames=6,
+                    asr_base_url=asr_url,
+                    asr_api_key=asr_key,
+                    asr_model=self.settings.asr_model,
+                )
                 for kf in vres.get("keyframes") or []:
-                    if kf not in img_candidates:
-                        img_candidates.append(kf)
+                    kf_path = Path(kf)
+                    if kf_path not in img_candidates:
+                        img_candidates.append(kf_path)
                 if vres.get("transcript"):
                     transcript_parts.append(str(vres["transcript"]))
 

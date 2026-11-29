@@ -15,11 +15,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
 
 from peyja.config import get_settings
+
+_TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
 
 
 class OfficialApiError(Exception):
@@ -45,6 +48,39 @@ class BoxApiOfficialProvider:
     def _headers(self) -> dict[str, str]:
         return {"X-Api-Key": self._api_key, "Content-Type": "application/json"}
 
+    async def _request_json(
+        self, method: str, url: str, **kwargs: Any
+    ) -> tuple[int, dict[str, Any]]:
+        """ارسال مقاوم با بازتلاش نمایی در خطاهای شبکه/5xx و محافظت در برابر پاسخ غیرJSON."""
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = await self._client.request(method, url, headers=self._headers(), **kwargs)
+            except httpx.HTTPError as e:
+                last_err = e
+                if attempt < 2:
+                    await asyncio.sleep(0.25 * (2**attempt))
+                    continue
+                raise OfficialApiError("network", f"خطای شبکه: {e}") from e
+
+            if resp.status_code in _TRANSIENT_STATUSES and attempt < 2:
+                await asyncio.sleep(0.25 * (2**attempt))
+                continue
+
+            try:
+                body = resp.json()
+            except ValueError as e:
+                raise OfficialApiError(
+                    resp.status_code,
+                    f"پاسخ غیرJSON از درگاه ({resp.text[:180]})",
+                ) from e
+            if not isinstance(body, dict):
+                raise OfficialApiError(
+                    resp.status_code, f"ساختار JSON غیرمنتظره: {type(body).__name__}"
+                )
+            return resp.status_code, body
+        raise OfficialApiError("network", f"خطای شبکه پس از بازتلاش: {last_err}")
+
     # ----- هسته -----
     async def _action(self, action: str, data: dict[str, Any]) -> dict[str, Any]:
         """یک اکشن صف می‌شود (202). نتیجه‌ی نهایی از وب‌هوک می‌آید.
@@ -53,13 +89,12 @@ class BoxApiOfficialProvider:
         پیچیدن در {"data": ...} = 202ِ دروغین (صف می‌شود ولی ورکر async با
         «recipient_id and message are required» رد می‌کند).
         """
-        resp = await self._client.post(
+        status_code, body = await self._request_json(
+            "POST",
             f"{self._base_url}/service/actions/{action}",
-            headers=self._headers(),
             json=data,
         )
-        body = resp.json()
-        if resp.status_code == 202 and body.get("success"):
+        if status_code == 202 and body.get("success"):
             d = body.get("data") or {}
             return {
                 "accepted": True,
@@ -69,18 +104,17 @@ class BoxApiOfficialProvider:
         if body.get("success"):
             return body.get("data") or {}
         raise OfficialApiError(
-            body.get("status_code", resp.status_code),
+            body.get("status_code", status_code),
             body.get("message", str(body)[:300]),
             errors=body.get("errors"),
         )
 
     async def _get(self, path: str) -> Any:
-        resp = await self._client.get(f"{self._base_url}{path}", headers=self._headers())
-        body = resp.json()
+        status_code, body = await self._request_json("GET", f"{self._base_url}{path}")
         if body.get("success"):
             return body.get("data")
         raise OfficialApiError(
-            body.get("status_code", resp.status_code),
+            body.get("status_code", status_code),
             body.get("message", str(body)[:300]),
         )
 

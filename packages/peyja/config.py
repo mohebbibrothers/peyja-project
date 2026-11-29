@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     qwen_enable_thinking: bool | None = None  # False برای سرعت بیشتر (اگر سرور vLLM/SGLang باشد)
     qwen_context_length: int = 131072
 
+    # ── تبدیل گفتار فارسی به متن (ASR برای ریلز/ویدیو) ───────────────────────
+    asr_base_url: str = ""
+    asr_api_key: str = ""
+    asr_model: str = "whisper-1"
+
     # ── بودجه‌ها ───────────────────────────────────────────────────────────────
     crawl_max_requests: int = 300
     crawl_max_downloads: int = 120
@@ -83,6 +88,14 @@ class Settings(BaseSettings):
         """کلید HMAC — پیشوند whsec_ (فرمت متداول) حذف می‌شود."""
         s = self.boxapi_webhook_secret
         return s[6:] if s.startswith("whsec_") else s
+
+    def effective_asr_url_and_key(self) -> tuple[str, str]:
+        """نشانی و کلید فعال ASR برای ویدیو (صریح یا fallback به BoxAPI AI)."""
+        if self.asr_base_url.strip():
+            return self.asr_base_url.strip(), self.asr_api_key.strip()
+        if self.boxapi_ai_token.strip():
+            return self.boxapi_ai_base_url.rstrip("/") + "/v1", self.boxapi_ai_token.strip()
+        return "", ""
 
 
 @lru_cache

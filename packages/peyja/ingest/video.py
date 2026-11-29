@@ -25,7 +25,7 @@ def has_ffmpeg() -> bool:
 
 def probe_video(video_path: Path) -> dict[str, Any]:
     """خواندن مدت‌زمان، ابعاد و وجود کانال صوتی با ffprobe."""
-    if not video_path.is_file() or not shutil.which("ffprobe"):
+    if not video_path.is_file() or not has_ffmpeg():
         return {"duration_sec": None, "has_audio": False, "width": None, "height": None}
     try:
         proc = subprocess.run(

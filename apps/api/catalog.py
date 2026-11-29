@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 
 from peyja.catalog_query import (
     answer_product_query,
+    collect_catalog_price_alerts,
+    get_learning_stats,
     query_catalog,
     render_storefront_html,
     review_catalog_product,
@@ -87,17 +89,46 @@ async def storefront_page(
     return HTMLResponse(render_storefront_html(items))
 
 
+@router.get("/api/catalog/price-alerts")
+async def get_catalog_price_alerts(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    """هشدارهای تغییر و افت قیمت از روی تاریخچه نسخه‌های کپشن."""
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        alerts = await collect_catalog_price_alerts(session, limit=limit)
+    return {"count": len(alerts), "alerts": alerts}
+
+
+@router.get("/api/catalog/learning-stats")
+async def get_catalog_learning_stats() -> dict[str, Any]:
+    """وضعیت زنده‌ی حافظه‌ی خودیادگیری، کاندیدهای OOV و آمار تأیید کاتالوگ."""
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        return await get_learning_stats(session)
+
+
 @router.get("/.well-known/ucp")
 async def ucp_manifest() -> dict[str, Any]:
     """مانیفست استاندارد کشف فروشگاه توسط ایجنت‌های خریدار."""
     return {
         "name": "Peyja Supply-Side OS",
-        "protocol": "ucp-v0.2",
-        "capabilities": ["catalog.search", "catalog.evidence", "catalog.review", "dm.inquiry"],
+        "protocol": "ucp-v0.3",
+        "capabilities": [
+            "catalog.search",
+            "catalog.evidence",
+            "catalog.review",
+            "catalog.price_alerts",
+            "catalog.learning_stats",
+            "dm.inquiry",
+            "dm.catalog_cards",
+        ],
         "endpoints": {
             "catalog_json": "/api/catalog",
             "catalog_ask": "/api/catalog/ask",
             "catalog_review": "/api/catalog/{product_id}/review",
+            "catalog_price_alerts": "/api/catalog/price-alerts",
+            "catalog_learning_stats": "/api/catalog/learning-stats",
             "storefront_html": "/catalog",
             "webhook": "/webhooks/boxapi",
         },

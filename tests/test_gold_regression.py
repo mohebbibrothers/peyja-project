@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from peyja.evals import score
+from peyja.evals import bench_offline_latency, score
 from peyja.extract.pipeline import ExtractionPipeline
 
 GOLD_PATH = Path(__file__).resolve().parents[1] / "evals" / "gold-100" / "samples.json"
@@ -37,13 +37,21 @@ def test_gold_score_floors_locked() -> None:
     """کفِ سخت‌تر از گیت — اعدادِ ثبت‌شده‌ی بچ ۱ (دور ۲ تأیید انسانی)؛ پسرفتِ بی‌صدا ممنوع."""
     r = _run_gold()
     assert r["price_within_2pct"] >= 0.99, f"قیمت: {r['price_within_2pct']}"
-    assert r["category_accuracy"] >= 0.94, f"دسته: {r['category_accuracy']}"
+    assert r["category_accuracy"] >= 0.98, f"دسته: {r['category_accuracy']}"
     assert r["attribute_accuracy"] >= 0.85, f"ویژگی: {r['attribute_accuracy']}"
     # نکته‌ی ۱ و ۲ کاربر: بازیابیِ محصولاتِ چندمحصوله + نام/برند — قفلِ کیفیت
     assert r["product_recall"] >= 0.95, f"بازیابی محصول: {r['product_recall']}"
     assert r["product_precision"] >= 0.85, f"دقتِ تکه‌های محصول: {r['product_precision']}"
     assert r["name_accuracy"] >= 0.90, f"نام محصول: {r['name_accuracy']}"
     assert r["brand_accuracy"] >= 0.95, f"برند: {r['brand_accuracy']}"
+    assert r["stock_accuracy"] >= 0.90, f"موجودی: {r['stock_accuracy']}"
+
+
+def test_offline_latency_p95_gate() -> None:
+    """گیت تأخیرِ آفلاین (قانون ۱ و نقد الگوریتم ب-۳): p95 باید زیر ۲۵ میلی‌ثانیه بماند."""
+    samples = json.loads(GOLD_PATH.read_text(encoding="utf-8"))
+    bench = bench_offline_latency(samples, ExtractionPipeline.extract_signals_fa)
+    assert bench["p95_ms"] < 25.0, f"افت سرعت استخراج آفلاین: {bench}"
 
 
 def test_gold_test_split_gates_when_holdout_exists() -> None:

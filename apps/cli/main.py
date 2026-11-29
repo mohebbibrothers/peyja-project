@@ -1400,5 +1400,20 @@ def verify_candidate_cmd(
         raise typer.Exit(code=1)
 
 
+@app.command("price-alerts")
+def price_alerts_cmd(limit: int = typer.Option(25, "--limit")) -> None:
+    """نمایش هشدارهای تغییر و افت قیمت ثبت‌شده در تاریخچه‌ی کپشن‌ها."""
+    from peyja.catalog_query import collect_catalog_price_alerts
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> list[dict[str, object]]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            return await collect_catalog_price_alerts(s, limit=limit)
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()

@@ -20,7 +20,7 @@ log = logging.getLogger("peyja.autoreply")
 
 @dataclass(frozen=True)
 class AutoReply:
-    """دستور ارسال پاسخ خودکار (DM یا private_reply روی کامنت)."""
+    """دستور ارسال پاسخ خودکار (DM یا private_reply روی کامنت یا کارت گالری کاتالوگ)."""
 
     account_id: str
     recipient_id: str
@@ -29,6 +29,7 @@ class AutoReply:
     event_id: str | None = None
     rule_id: str = "auto_reply"
     target_media_id: str | None = None
+    cards: tuple[dict[str, Any], ...] = ()
 
 
 def build_catalog_cards(items: list[dict[str, Any]], max_cards: int = 5) -> list[dict[str, Any]]:
@@ -152,7 +153,7 @@ async def build_catalog_auto_reply(
         if ev.text and ev.text.strip():
             from peyja.catalog_query import answer_product_query
 
-            ans = await answer_product_query(session, ev.text)
+            ans = await answer_product_query(session, ev.text, media_id=media_id)
             if ans.get("matched"):
                 draft_text = ans.get("reply_text")
             elif any(w in ev.text for w in _COMMENT_INQUIRY_RE):
@@ -184,12 +185,17 @@ async def build_catalog_auto_reply(
         return None, None
 
     draft_text = None
+    cards: tuple[dict[str, Any], ...] = ()
     if ev.text and ev.text.strip():
         from peyja.catalog_query import answer_product_query
 
-        ans = await answer_product_query(session, ev.text)
+        ans = await answer_product_query(session, ev.text, media_id=media_id)
         if ans.get("matched"):
             draft_text = ans.get("reply_text")
+            matched_items = ans.get("items") or []
+            verified_hits = [m for m in matched_items if m.get("verified") and m.get("price_toman")]
+            if use_catalog and len(verified_hits) >= 2:
+                cards = tuple(build_catalog_cards(verified_hits, max_cards=5))
 
     final_text = (draft_text if use_catalog and draft_text else None) or fallback_text
     if not final_text:
@@ -201,13 +207,14 @@ async def build_catalog_auto_reply(
             message=final_text,
             rule_id="dm_catalog" if (use_catalog and draft_text) else "dm_fallback",
             target_media_id=media_id,
+            cards=cards,
         ),
         draft_text,
     )
 
 
 async def send_auto_reply(reply: AutoReply) -> bool:
-    """ارسال از مسیر API رسمی (DM یا private_reply کامنت) + ثبت کامل در `action_logs`."""
+    """ارسال از مسیر API رسمی (DM، کارت گالری کاتالوگ، یا private_reply کامنت) + ثبت کامل در `action_logs`."""
     from peyja.provider.boxapi_official import BoxApiOfficialProvider
 
     channel = "private_reply" if reply.comment_id else "dm"
@@ -232,6 +239,15 @@ async def send_auto_reply(reply: AutoReply) -> bool:
                 recipient_id=reply.recipient_id,
                 message=reply.message,
             )
+            if reply.cards:
+                try:
+                    await provider.send_generic_template(
+                        account_id=reply.account_id,
+                        recipient_id=reply.recipient_id,
+                        elements=list(reply.cards),
+                    )
+                except Exception as ce:
+                    log.debug("ارسال کارت مکمل ناموفق (پیام متنی ارسال شد): %s", ce)
         log.info("پاسخ خودکار ارسال شد → %s (%s)", reply.recipient_id, result.get("accepted"))
         await record_action_log(
             event_id=reply.event_id,
