@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import html
 import re
 from typing import Any
@@ -93,6 +94,20 @@ def _levenshtein_le1(a: str, b: str) -> bool:
     return True
 
 
+def is_offer_stale(offer: Offer) -> bool:
+    """محاسبه‌ی تازگی واقعی پیشنهاد قیمت/موجودی بر اساس TTL (قانون صفر: TTL=24h/6h)."""
+    if offer.stale:
+        return True
+    if offer.valid_from is None or not offer.ttl_hours or offer.ttl_hours <= 0:
+        return False
+    vf = (
+        offer.valid_from
+        if offer.valid_from.tzinfo is not None
+        else offer.valid_from.replace(tzinfo=dt.UTC)
+    )
+    return utcnow() > vf + dt.timedelta(hours=int(offer.ttl_hours))
+
+
 def _token_hits(token: str, searchable: str) -> float:
     """تطبیق مرزداری‌شده با امتیاز (۱٫۰ دقیق / ۰٫۸ مترادف / ۰٫۶۵ غلط تایپی فاصله-۱)."""
     if re.search(
@@ -137,10 +152,13 @@ async def query_catalog(
     category: str | None = None,
     confirmed_only: bool = False,
     include_rejected: bool = True,
+    product_id: int | None = None,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     """دریافت کاتالوگ ساختاریافته همراه با وضعیت تأیید، رتبه‌بندی انطباق و مدارک (Evidence)."""
     stmt = select(Product, Page.username).join(Page, Page.id == Product.page_id, isouter=True)
+    if product_id is not None:
+        stmt = stmt.where(Product.id == product_id)
     if category:
         stmt = stmt.where(Product.category == category)
     if confirmed_only:
@@ -206,15 +224,20 @@ async def query_catalog(
                 .all()
             )
             for off in offers:
+                stale_now = is_offer_stale(off)
                 if best_price is None and off.price_minor:
                     best_price = off.price_minor
                 if best_stock == "unknown" and off.stock_state:
                     best_stock = off.stock_state
                 offers_out.append(
                     {
+                        "offer_id": off.id,
+                        "variant_id": var.id,
                         "price_toman": off.price_minor,
                         "stock_state": off.stock_state,
-                        "stale": off.stale,
+                        "ttl_hours": off.ttl_hours,
+                        "stale": stale_now,
+                        "needs_confirmation": stale_now,
                     }
                 )
                 evs = (
@@ -230,11 +253,17 @@ async def query_catalog(
                             "source_id": ev.source_id,
                             "method": ev.method,
                             "confidence": ev.confidence,
+                            "verified_by": ev.verified_by,
                         }
                     )
 
+        any_fresh = any(not o["stale"] for o in offers_out) if offers_out else False
+        eff_stale = bool(offers_out) and not any_fresh
+        primary_variant_id = variants[0].id if variants else None
         item = {
             "id": product.id,
+            "page_id": product.page_id,
+            "variant_id": primary_variant_id,
             "seller": username,
             "title_fa": product.title_fa,
             "product_name": attrs.get("product_name"),
@@ -247,6 +276,8 @@ async def query_catalog(
             "verified": product.status == "confirmed",
             "price_toman": best_price,
             "stock_state": best_stock,
+            "stale": eff_stale,
+            "needs_confirmation": eff_stale,
             "confidence": round(best_conf, 3),
             "offers": offers_out,
             "evidence": ev_out,
@@ -468,15 +499,23 @@ async def answer_product_query(
 
     top = matches[0]
     name = top["title_fa"] or top["product_name"] or "محصول"
-    if top["verified"] and top["price_toman"]:
+    if top["verified"] and top["price_toman"] and not top.get("stale"):
         reply = f"سلام 🌸 درباره‌ی «{name}»: قیمت تأییدشده‌ی ثبت‌شده {top['price_toman']:,} تومان است."
         extras = [
             f"«{m['title_fa'] or m['product_name']}» ({m['price_toman']:,} تومان)"
             for m in matches[1:3]
-            if m.get("verified") and m.get("price_toman") and m.get("id") != top.get("id")
+            if m.get("verified")
+            and m.get("price_toman")
+            and not m.get("stale")
+            and m.get("id") != top.get("id")
         ]
         if extras:
             reply += " گزینه‌های مشابه موجود: " + " و ".join(extras) + "."
+    elif top["verified"] and top["price_toman"] and top.get("stale"):
+        reply = (
+            f"سلام 🌸 برای «{name}» آخرین قیمت ثبت‌شده نیاز به تأیید تازگی دارد؛ "
+            "فروشنده تا لحظاتی دیگر موجودی و قیمت روز را تأیید می‌کند."
+        )
     elif top["stock_state"] == "on_request":
         reply = (
             f"سلام 🌸 برای «{name}» قیمت به‌صورت استعلامی ثبت شده؛ "
@@ -491,14 +530,15 @@ async def answer_product_query(
 
 
 async def collect_catalog_price_alerts(
-    session: AsyncSession, *, limit: int = 50
+    session: AsyncSession, *, page_id: int | None = None, limit: int = 50
 ) -> list[dict[str, Any]]:
     """استخراج هشدارهای تغییر/افت قیمت از نسخه‌های کپشن (دارایی هوش رقابتی فروشنده)."""
     from peyja.extract.price_history import detect_price_changes
 
-    items = (
-        await session.execute(select(RawItem, Page.username).join(Page, Page.id == RawItem.page_id))
-    ).all()
+    stmt = select(RawItem, Page.username).join(Page, Page.id == RawItem.page_id)
+    if page_id is not None:
+        stmt = stmt.where(RawItem.page_id == page_id)
+    items = (await session.execute(stmt)).all()
     alerts: list[dict[str, Any]] = []
     for raw_item, seller in items:
         versions = (

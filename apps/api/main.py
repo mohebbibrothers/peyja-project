@@ -14,6 +14,8 @@ from fastapi import FastAPI
 
 from apps.api.callback import router as callback_router
 from apps.api.catalog import router as catalog_router
+from apps.api.commerce import router as commerce_router
+from apps.api.seller import router as seller_router
 from apps.api.webhook import boxapi_webhook, boxapi_webhook_health
 from apps.api.webhook import router as webhook_router
 
@@ -58,7 +60,9 @@ app = FastAPI(
 app.include_router(webhook_router, prefix="/webhooks")
 app.include_router(webhook_router, prefix="/webhook")  # alias
 app.include_router(callback_router)  # بازگشت پس از ورود رسمی اینستاگرام
-app.include_router(catalog_router)  # کاتالوگ ایجنت‌فهم + ویترین + مانیفست UCP
+app.include_router(catalog_router)  # کاتالوگ ایجنت‌فهم + ویترین + مانیفست UCP/MCP/XML
+app.include_router(commerce_router)  # تسویه، رزرو، ماشین حالت سفارش، MCP JSON-RPC، اعتماد
+app.include_router(seller_router)  # کنسول فروشنده، بریفینگ، بازیابی فروش، نردبان A0-A4 و صف دانش
 
 # مسیرهای سازگار با تنظیمات رایج داشبورد
 app.add_api_route("/webhook", boxapi_webhook, methods=["POST"], include_in_schema=False)
@@ -77,6 +81,9 @@ async def root() -> dict[str, str]:
         "docs": "/docs",
         "webhook": "/webhooks/boxapi",
         "catalog": "/catalog",
+        "dashboard": "/dashboard",
         "api_catalog": "/api/catalog",
         "ucp": "/.well-known/ucp",
+        "mcp": "/mcp",
+        "llms_txt": "/llms.txt",
     }

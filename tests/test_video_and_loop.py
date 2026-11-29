@@ -281,7 +281,7 @@ def test_comment_media_id_grounding_and_catalog_api_surface(
 
         with TestClient(app) as cli:
             ucp = cli.get("/.well-known/ucp").json()
-            assert ucp["protocol"] == "ucp-v0.3"
+            assert ucp["protocol"] == "ucp-v0.4"
             assert "/api/catalog/price-alerts" in ucp["endpoints"].values()
 
             alerts = cli.get("/api/catalog/price-alerts").json()

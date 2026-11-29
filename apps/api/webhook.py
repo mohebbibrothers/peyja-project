@@ -205,6 +205,7 @@ async def boxapi_webhook(
                     status="skipped",
                     error=reason,
                 )
+        await session.commit()
 
     return {"status": "accepted", "event_type": event_type}
 

@@ -134,6 +134,95 @@ async def record_action_log(
         log.warning("ثبت action_log ناموفق: %s", e)
 
 
+async def _resolve_page_and_policy(
+    session: Any, account_id: str | None
+) -> tuple[int | None, str, bool, Any]:
+    """استخراج page_id، سطح خودمختاری A0-A4، kill-switch و سیاست کامل فروشنده."""
+    if session is None or not account_id:
+        return None, "A2", False, None
+    from sqlalchemy import select
+
+    from peyja.models import Page, SellerPolicy
+
+    pg = (
+        (await session.execute(select(Page).where(Page.account_id == account_id))).scalars().first()
+    )
+    if pg is None:
+        return None, "A2", False, None
+    pol = (
+        (await session.execute(select(SellerPolicy).where(SellerPolicy.page_id == pg.id)))
+        .scalars()
+        .first()
+    )
+    if pol is None:
+        return pg.id, "A2", False, None
+    return pg.id, pol.autonomy_level, bool(pol.kill_switch), pol
+
+
+def _match_policy_reply(
+    clean_text: str, pol: Any
+) -> tuple[str | None, set[int], tuple[str, str] | None]:
+    """پاسخ قطعی از Policy-as-Code («یک‌بار بپرس، همیشه بدان») یا شناسایی شکاف دانش سیاستی."""
+    txt = clean_text or ""
+    if not txt.strip():
+        return None, set(), None
+    policies = dict(getattr(pol, "policies_json", None) or {}) if pol is not None else {}
+
+    if any(w in txt for w in ("ارسال", "پست", "پیک", "کرایه", "تحویل")):
+        if policies.get("shipping"):
+            return str(policies["shipping"]), set(), None
+        if pol is not None:
+            allowed = {int(pol.shipping_tehran_toman), int(pol.shipping_other_toman)}
+            free_str = ""
+            if pol.free_shipping_threshold_toman:
+                allowed.add(int(pol.free_shipping_threshold_toman))
+                free_str = f" (خرید بالای {pol.free_shipping_threshold_toman:,} تومان ارسال رایگان)"
+            msg = (
+                f"سلام 🌸 هزینه‌ی ارسال برای تهران {pol.shipping_tehran_toman:,} تومان "
+                f"و سایر شهرها {pol.shipping_other_toman:,} تومان است{free_str}."
+            )
+            return msg, allowed, None
+        return None, set(), ("shipping", "نحوه و زمان‌بندی ارسال سفارش‌ها چگونه است؟")
+
+    if any(
+        w in txt for w in ("مرجوع", "برگشت", "عوض", "تعویض", "اصل", "اورجینال", "ضمانت", "گارانتی")
+    ) and (policies.get("warranty") or policies.get("authenticity")):
+        auth_txt = str(policies.get("warranty") or policies.get("authenticity"))
+        ret_days = int(getattr(pol, "return_window_days", 7) or 7)
+        return f"سلام 🌸 {auth_txt}؛ مهلت مرجوعی و بررسی کالا {ret_days} روز است.", set(), None
+
+    if any(w in txt for w in ("حضوری", "آدرس", "لوکیشن", "مغازه")):
+        if policies.get("in_person_address"):
+            return str(policies["in_person_address"]), set(), None
+        return (
+            None,
+            set(),
+            ("in_person_address", "آیا امکان خرید حضوری وجود دارد و آدرس دقیق چیست؟"),
+        )
+
+    return None, set(), None
+
+
+async def _maybe_record_gap(
+    session: Any, page_id: int | None, matched_items: list[dict[str, Any]]
+) -> None:
+    if session is None or page_id is None or not matched_items:
+        return
+    top = matched_items[0]
+    if not (top.get("verified") and top.get("price_toman")) or top.get("stale"):
+        from peyja.runtime.knowledge import record_knowledge_gap
+
+        title = top.get("title_fa") or top.get("product_name") or "محصول"
+        await record_knowledge_gap(
+            session,
+            page_id=page_id,
+            topic="price",
+            question_fa=f"قیمت روز و موجودی دقیق «{title}» چیست؟",
+            product_id=int(top["id"]) if top.get("id") else None,
+            urgency="high" if top.get("stale") else "normal",
+        )
+
+
 async def build_catalog_auto_reply(
     session: Any,
     ev: ClassifiedEvent,
@@ -143,20 +232,46 @@ async def build_catalog_auto_reply(
     state: WindowState = WindowState.OPEN_24H,
     human_agent_tag: bool = False,
 ) -> tuple[AutoReply | None, str | None]:
-    """تولید پاسخ مدرک‌محور از کاتالوگ (DM + private_reply روی کامنت)."""
+    """تولید پاسخ مدرک‌محور از کاتالوگ (DM + private_reply) با Verifier، نردبان A0-A4 و ضد-تزریق."""
+    from peyja.runtime.verifier import (
+        record_agent_audit,
+        sanitize_untrusted_text,
+        verify_outgoing_reply,
+    )
+
     media_id = _extract_media_id(ev)
+    page_id, autonomy_level, kill_switch, policy_obj = await _resolve_page_and_policy(
+        session, ev.account_id
+    )
+    clean_text, inj_detected = sanitize_untrusted_text(ev.text)
+    if inj_detected and session is not None:
+        await record_agent_audit(
+            session,
+            page_id=page_id,
+            agent_name="sales",
+            tool_name="sanitize_inbound",
+            permission_tier="P0",
+            effect="read",
+            verifier_verdict="escalate",
+            verifier_reason="الگوی prompt-injection در پیام ورودی مسدود شد.",
+            payload={"raw_preview": (ev.text or "")[:160]},
+        )
+
     if ev.kind == "comment":
         if not (ev.account_id and ev.mid):
             return None, None
         draft_text: str | None = None
+        matched_items: list[dict[str, Any]] = []
         rule_id = "comment_catalog"
-        if ev.text and ev.text.strip():
+        if clean_text.strip():
             from peyja.catalog_query import answer_product_query
 
-            ans = await answer_product_query(session, ev.text, media_id=media_id)
+            ans = await answer_product_query(session, clean_text, media_id=media_id)
             if ans.get("matched"):
                 draft_text = ans.get("reply_text")
-            elif any(w in ev.text for w in _COMMENT_INQUIRY_RE):
+                matched_items = ans.get("items") or []
+                await _maybe_record_gap(session, page_id, matched_items)
+            elif any(w in clean_text for w in _COMMENT_INQUIRY_RE):
                 rule_id = "comment_inquiry"
                 draft_text = fallback_text or (
                     "سلام 🌸 پیام شما ثبت شد؛ برای استعلام قیمت دقیق و موجودی همینجا در دایرکت پاسخ می‌دهیم."
@@ -165,6 +280,27 @@ async def build_catalog_auto_reply(
         if final_comment_text:
             if not draft_text:
                 rule_id = "comment_fallback"
+            dec = verify_outgoing_reply(
+                final_comment_text,
+                matched_items=matched_items,
+                rule_id=rule_id,
+                autonomy_level=autonomy_level,
+                kill_switch=kill_switch,
+            )
+            if session is not None:
+                await record_agent_audit(
+                    session,
+                    page_id=page_id,
+                    agent_name="sales",
+                    tool_name="private_reply",
+                    permission_tier="P1",
+                    effect="write",
+                    verifier_verdict=dec.verdict,
+                    verifier_reason=dec.reason,
+                    payload={"comment_id": ev.mid, "rule_id": rule_id},
+                )
+            if not dec.allow_send:
+                return None, draft_text or final_comment_text
             return (
                 AutoReply(
                     account_id=ev.account_id,
@@ -185,27 +321,68 @@ async def build_catalog_auto_reply(
         return None, None
 
     draft_text = None
+    matched_items = []
+    allowed_extra_prices: set[int] = set()
     cards: tuple[dict[str, Any], ...] = ()
-    if ev.text and ev.text.strip():
+    if clean_text.strip():
         from peyja.catalog_query import answer_product_query
 
-        ans = await answer_product_query(session, ev.text, media_id=media_id)
+        ans = await answer_product_query(session, clean_text, media_id=media_id)
         if ans.get("matched"):
             draft_text = ans.get("reply_text")
             matched_items = ans.get("items") or []
-            verified_hits = [m for m in matched_items if m.get("verified") and m.get("price_toman")]
+            await _maybe_record_gap(session, page_id, matched_items)
+            verified_hits = [
+                m
+                for m in matched_items
+                if m.get("verified") and m.get("price_toman") and not m.get("stale")
+            ]
             if use_catalog and len(verified_hits) >= 2:
                 cards = tuple(build_catalog_cards(verified_hits, max_cards=5))
+        else:
+            pol_reply, pol_prices, pol_gap = _match_policy_reply(clean_text, policy_obj)
+            if pol_reply:
+                draft_text = pol_reply
+                allowed_extra_prices = pol_prices
+            elif pol_gap and session is not None and page_id is not None:
+                from peyja.runtime.knowledge import record_knowledge_gap
+
+                await record_knowledge_gap(
+                    session, page_id=page_id, topic=pol_gap[0], question_fa=pol_gap[1]
+                )
 
     final_text = (draft_text if use_catalog and draft_text else None) or fallback_text
     if not final_text:
         return None, draft_text
+    rule_dm = "dm_catalog" if (use_catalog and draft_text) else "dm_fallback"
+    dec = verify_outgoing_reply(
+        final_text,
+        matched_items=matched_items,
+        rule_id=rule_dm,
+        autonomy_level=autonomy_level,
+        kill_switch=kill_switch,
+        allowed_extra_prices=allowed_extra_prices,
+    )
+    if session is not None:
+        await record_agent_audit(
+            session,
+            page_id=page_id,
+            agent_name="sales",
+            tool_name="send_message",
+            permission_tier="P1",
+            effect="write",
+            verifier_verdict=dec.verdict,
+            verifier_reason=dec.reason,
+            payload={"recipient_id": ev.ig_user_id, "rule_id": rule_dm},
+        )
+    if not dec.allow_send:
+        return None, draft_text or final_text
     return (
         AutoReply(
             account_id=ev.account_id,
             recipient_id=ev.ig_user_id,
             message=final_text,
-            rule_id="dm_catalog" if (use_catalog and draft_text) else "dm_fallback",
+            rule_id=rule_dm,
             target_media_id=media_id,
             cards=cards,
         ),

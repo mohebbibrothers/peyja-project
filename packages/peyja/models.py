@@ -315,3 +315,137 @@ class LexiconCandidate(Base):
     contexts: Mapped[list[str]] = mapped_column(JSONType, default=list)
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
     discovered_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SellerPolicy(Base):
+    """سیاست‌های فروشنده به‌عنوان کد (L0/L3): نردبان خودمختاری A0..A4، ارسال، مرجوعی و Kill-Switch."""
+
+    __tablename__ = "seller_policies"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    page_id: Mapped[int] = mapped_column(
+        ForeignKey("pages.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    autonomy_level: Mapped[str] = mapped_column(String(4), default="A2")  # A0|A1|A2|A3|A4
+    kill_switch: Mapped[bool] = mapped_column(Boolean, default=False)
+    impressions_24h: Mapped[int] = mapped_column(Integer, default=1000)
+    shipping_tehran_toman: Mapped[int] = mapped_column(Integer, default=65_000)
+    shipping_other_toman: Mapped[int] = mapped_column(Integer, default=85_000)
+    free_shipping_threshold_toman: Mapped[int | None] = mapped_column(Integer)
+    return_window_days: Mapped[int] = mapped_column(Integer, default=7)
+    max_discount_pct: Mapped[float] = mapped_column(Float, default=0.0)
+    escrow_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    channel_fees: Mapped[dict[str, float]] = mapped_column(JSONType, default=dict)
+    policies_json: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class KnowledgeRequest(Base):
+    """پروتکل «یک‌بار بپرس، همیشه بدان» (L3) — صف روزانه‌ی تجمیعی شکاف دانش فروشنده."""
+
+    __tablename__ = "knowledge_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), index=True)
+    topic: Mapped[str] = mapped_column(String(48), index=True)  # shipping|price|return|stock|other
+    question_fa: Mapped[str] = mapped_column(Text)
+    product_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    blocking_conversations: Mapped[int] = mapped_column(Integer, default=1)
+    urgency: Mapped[str] = mapped_column(String(16), default="normal")  # low|normal|high
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open|answered
+    answer_text: Mapped[str | None] = mapped_column(Text)
+    answered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InventoryReservation(Base):
+    """رزرو کوتاه‌مدت موجودی با TTL و Idempotency پیش از تسویه‌ی سفارش (L6)."""
+
+    __tablename__ = "inventory_reservations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    variant_id: Mapped[int] = mapped_column(
+        ForeignKey("variants.id", ondelete="CASCADE"), index=True
+    )
+    quantity: Mapped[int] = mapped_column(Integer, default=1)
+    buyer_ref: Mapped[str] = mapped_column(String(96), index=True)
+    channel: Mapped[str] = mapped_column(String(24), default="storefront")
+    idempotency_key: Mapped[str] = mapped_column(String(96), unique=True, index=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="active", index=True
+    )  # active|converted|released|expired
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Order(Base):
+    """ماشین حالت سفارش و متریک ستاره‌ی شمالی AICO (L6)."""
+
+    __tablename__ = "orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_no: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), index=True)
+    reservation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("inventory_reservations.id", ondelete="SET NULL"), index=True
+    )
+    buyer_id: Mapped[str] = mapped_column(String(96), index=True)
+    buyer_name: Mapped[str | None] = mapped_column(String(120))
+    buyer_phone: Mapped[str | None] = mapped_column(String(32))
+    buyer_city: Mapped[str] = mapped_column(String(64), default="تهران")
+    channel: Mapped[str] = mapped_column(
+        String(24), default="storefront", index=True
+    )  # ig_dm|storefront|mcp|ucp|torob|telegram
+    autonomy_tier: Mapped[str] = mapped_column(String(4), default="A2")
+    agent_id: Mapped[str | None] = mapped_column(String(96))
+    agent_initiated: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    status: Mapped[str] = mapped_column(
+        String(24), default="awaiting_payment", index=True
+    )  # draft|reserved|awaiting_payment|paid|packed|shipped|delivered|returned|disputed|cancelled
+    subtotal_toman: Mapped[int] = mapped_column(BigInteger)
+    discount_toman: Mapped[int] = mapped_column(BigInteger, default=0)
+    shipping_toman: Mapped[int] = mapped_column(BigInteger, default=0)
+    total_toman: Mapped[int] = mapped_column(BigInteger)
+    escrow_held: Mapped[bool] = mapped_column(Boolean, default=False)
+    payment_ref: Mapped[str | None] = mapped_column(String(96), index=True)
+    tracking_code: Mapped[str | None] = mapped_column(String(64))
+    idempotency_key: Mapped[str] = mapped_column(String(96), unique=True, index=True)
+    items_snapshot: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, default=list)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class OrderEvent(Base):
+    """تاریخچه‌ی تغییر وضعیت سفارش (Append-Only برای حسابرسی مالی و دادهٔ نتیجه L6→L2)."""
+
+    __tablename__ = "order_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    from_status: Mapped[str | None] = mapped_column(String(24))
+    to_status: Mapped[str] = mapped_column(String(24), index=True)
+    actor: Mapped[str] = mapped_column(String(64), default="system")
+    note: Mapped[str | None] = mapped_column(Text)
+    meta: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentActionAudit(Base):
+    """ممیزیِ کاملِ تصمیم‌ها و ابزارهای Agent (L7): مجوز P0-P3، رأی Verifier، هزینه و replay_ref."""
+
+    __tablename__ = "agent_action_audits"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    page_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    agent_name: Mapped[str] = mapped_column(String(32), index=True)  # sales|ops|pricing|bi|mcp
+    tool_name: Mapped[str] = mapped_column(String(48), index=True)
+    permission_tier: Mapped[str] = mapped_column(String(4), default="P0")  # P0|P1|P2|P3
+    effect: Mapped[str] = mapped_column(String(16), default="read")  # read|write|money|irreversible
+    verifier_verdict: Mapped[str] = mapped_column(
+        String(16), default="pass", index=True
+    )  # pass|fail|escalate
+    verifier_reason: Mapped[str | None] = mapped_column(Text)
+    cost_micro_usd: Mapped[int] = mapped_column(Integer, default=0)
+    replay_ref: Mapped[str] = mapped_column(String(96), index=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -1415,5 +1415,63 @@ def price_alerts_cmd(limit: int = typer.Option(25, "--limit")) -> None:
     typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
 
 
+@app.command("readiness")
+def readiness_cmd(page_id: int = typer.Option(1, "--page-id")) -> None:
+    """محاسبه‌ی امتیاز آمادگی ایجنتی (Agent-Readiness Score ۱۰۰ امتیازی) + توصیه‌های ارتقا."""
+    from peyja.commerce.trust import compute_agent_readiness
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            return await compute_agent_readiness(s, page_id)
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("briefing")
+def briefing_cmd(page_id: int = typer.Option(1, "--page-id")) -> None:
+    """گزارش صبحگاهی مدیرفروشگاه: حداکثر ۳ تصمیم + ۱ سؤال + متریک AICO و بازیابی فروش."""
+    from peyja.analytics.intelligence import build_owner_briefing
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            out = await build_owner_briefing(s, page_id)
+            await s.commit()
+            return out
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("orders")
+def orders_cmd(
+    page_id: int | None = typer.Option(None, "--page-id"),
+    limit: int = typer.Option(25, "--limit"),
+) -> None:
+    """نمایش سفارش‌های ثبت‌شده و وضعیت ماشین حالت آن‌ها."""
+    from peyja.commerce.orders import list_orders
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> list[dict[str, object]]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            return await list_orders(s, page_id=page_id, limit=limit)
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("mcp-tools")
+def mcp_tools_cmd() -> None:
+    """چاپ فهرست ابزارهای استاندارد MCP سرور با برچسب اثر و سطح مجوز P0-P3."""
+    from peyja.agentic.mcp_server import MCP_TOOLS
+
+    typer.echo(json.dumps(MCP_TOOLS, ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()
