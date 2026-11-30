@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import ipaddress
 import json
 import os
 import re
+import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -361,16 +363,24 @@ class OpenAICompatProvider:
 
 
 def _parse_extra_headers(raw: str) -> dict[str, str]:
+    """خواندن هدرهای اضافه از JSON (`{"K":"V"}`) یا قالب متنی (`K:V;K2:V2`)."""
     txt = (raw or "").strip()
     if not txt:
         return {}
     try:
         parsed = json.loads(txt)
         if isinstance(parsed, dict):
-            return {str(k): str(v) for k, v in parsed.items() if str(k).strip()}
+            return {str(k).strip(): str(v).strip() for k, v in parsed.items() if str(k).strip()}
     except ValueError:
         pass
-    return {}
+    headers: dict[str, str] = {}
+    for part in txt.split(";"):
+        if ":" not in part:
+            continue
+        k, v = part.split(":", 1)
+        if k.strip():
+            headers[k.strip()] = v.strip()
+    return headers
 
 
 class QwenLocalProvider(OpenAICompatProvider):
@@ -419,12 +429,60 @@ def _detect_shared_cpanel_env() -> bool:
     return bool(home_val.startswith("/home/") and Path(home_val, "virtualenv").is_dir())
 
 
+async def _tcp_probe(host: str, port: int, timeout: float = 2.5) -> dict[str, Any]:
+    """بررسی سریع لایه‌ی TCP/DNS پیش از HTTP تا علتِ قطعی (DNS / فایروال / پورت بسته) دقیق جدا شود."""
+    if not host:
+        return {
+            "tcp_reachable": False,
+            "resolved_ip": None,
+            "tcp_latency_ms": None,
+            "tcp_error": "empty_host",
+        }
+    loop = asyncio.get_running_loop()
+    resolved_ip: str | None = None
+    try:
+        infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if infos:
+            resolved_ip = str(infos[0][4][0])
+    except Exception as exc:
+        return {
+            "tcp_reachable": False,
+            "resolved_ip": None,
+            "tcp_latency_ms": None,
+            "tcp_error": f"dns_error: {type(exc).__name__}: {exc}",
+        }
+    t0 = time.perf_counter()
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port), timeout=timeout
+        )
+        _ = reader
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+        return {
+            "tcp_reachable": True,
+            "resolved_ip": resolved_ip,
+            "tcp_latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "tcp_error": None,
+        }
+    except Exception as exc:
+        return {
+            "tcp_reachable": False,
+            "resolved_ip": resolved_ip,
+            "tcp_latency_ms": None,
+            "tcp_error": f"{type(exc).__name__}: {exc}",
+        }
+
+
 async def diagnose_llm_connectivity(
     *,
     base_url: str | None = None,
     model: str | None = None,
     api_key: str | None = None,
+    verify_ssl: bool | None = None,
     run_chat_test: bool = False,
+    test_prompt: str | None = None,
     reload_settings: bool = False,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
@@ -435,10 +493,19 @@ async def diagnose_llm_connectivity(
     eff_url = (base_url or s.qwen_base_url).rstrip("/")
     eff_model = model or s.qwen_model
     eff_key = s.qwen_api_key if api_key is None else api_key
+    eff_verify_ssl = s.qwen_verify_ssl if verify_ssl is None else verify_ssl
+    eff_headers = _parse_extra_headers(s.qwen_custom_headers)
     parsed = urlparse(eff_url)
+    host = parsed.hostname or ""
     is_private = _is_private_or_local_url(eff_url)
     is_cpanel = _detect_shared_cpanel_env()
-    port = parsed.port
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+    tcp_info: dict[str, Any] = (
+        await _tcp_probe(host, port)
+        if client is None
+        else {"tcp_reachable": None, "resolved_ip": host, "tcp_latency_ms": None, "tcp_error": None}
+    )
 
     prov = QwenLocalProvider(
         base_url=eff_url,
@@ -447,6 +514,8 @@ async def diagnose_llm_connectivity(
         timeout=min(float(s.qwen_timeout), 25.0),
         max_retries=1,
         enable_thinking=False if s.qwen_enable_thinking is None else s.qwen_enable_thinking,
+        verify_ssl=eff_verify_ssl,
+        extra_headers=eff_headers,
         client=client,
     )
     out: dict[str, Any] = {
@@ -454,9 +523,11 @@ async def diagnose_llm_connectivity(
         "base_url": eff_url,
         "model": eff_model,
         "has_api_key": bool(eff_key),
+        "verify_ssl": eff_verify_ssl,
         "is_private_ip": is_private,
         "is_shared_cpanel": is_cpanel,
         "port": port,
+        **tcp_info,
         "reachable": False,
         "models": [],
         "model_matched": False,
@@ -534,22 +605,24 @@ async def diagnose_llm_connectivity(
             ]
             return out
 
-        if run_chat_test:
+        if run_chat_test or test_prompt:
+            user_prompt = (test_prompt or "قیمت رژلب مای ۵۰۰ تومن").strip()
             try:
                 res = await prov.chat_detailed(
                     [
                         {
                             "role": "system",
-                            "content": 'فقط یک JSON ساده برگردان: {"ok": true, "price_toman": 500000}',
+                            "content": 'فقط یک JSON معتبر برگردان (نمونه: {"ok": true, "product_name": "...", "price_toman": 500000})',
                         },
-                        {"role": "user", "content": "قیمت رژلب مای ۵۰۰ تومن"},
+                        {"role": "user", "content": user_prompt},
                     ],
                     temperature=0,
-                    max_tokens=160,
+                    max_tokens=240,
                 )
                 out["chat_latency_ms"] = res.latency_ms
-                out["chat_preview"] = res.content[:180]
+                out["chat_preview"] = res.content[:240]
                 parsed_json = parse_json_loose(res.content)
+                out["chat_parsed"] = parsed_json if isinstance(parsed_json, dict) else None
                 out["chat_test_ok"] = isinstance(parsed_json, dict)
             except Exception as exc:
                 out["chat_test_ok"] = False

@@ -204,7 +204,16 @@ server {
 }
 ```
 
-۲. در فایل `.env` داخل پوشهٔ cPanel (`/home/USER/peyja/.env`) این خط‌ها را اضافه یا ویرایش کنید:
+۲. در ترمینال cPanel یا با فایل `.env` به شکل خودکار (بدون دست‌کاری دستی و بدون آسیب به کلیدهای BoxAPI) تنظیم و هم‌زمان ریستارت و تست کنید:
+
+```bash
+bash /home/kavehncp/peyja/scripts/peyja.sh configure-llm \
+  --base-url "https://llm.yourdomain.ir/v1" \
+  --api-key "CHANGE_ME_STRONG_SECRET" \
+  --no-think
+```
+
+یا اگر می‌خواهید دستی در `/home/USER/peyja/.env` بگذارید، این خط‌ها را اضافه کنید:
 
 ```env
 VLM_PROVIDER=qwen-local

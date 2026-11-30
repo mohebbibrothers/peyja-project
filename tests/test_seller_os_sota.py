@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 from pathlib import Path
 from typing import Any
 
@@ -376,6 +377,15 @@ def test_cpanel_qwen_diagnostics_and_zero_tunnel_bridge(
                 assert pj["chat_test_ok"] is True
                 assert pj["diagnosis_code"] == "ok"
 
+                pt = await cli.post(
+                    "/api/system/llm-test",
+                    json={"caption": "ضدآفتاب بی‌رنگ قیمت ۶۸۰ تومن"},
+                )
+                assert pt.status_code == 200
+                ptj = pt.json()
+                assert ptj["ok"] is True
+                assert ptj["caption_tested"] == "ضدآفتاب بی‌رنگ قیمت ۶۸۰ تومن"
+
                 # تست احراز هویت پل کارگر بدون تونل
                 unauth = await cli.get("/api/worker/bridge/pending")
                 assert unauth.status_code == 401
@@ -415,7 +425,36 @@ def test_cpanel_qwen_diagnostics_and_zero_tunnel_bridge(
 
         asyncio.run(_run())
 
-    # ۳) بررسی خروجی CLI برای seller-audit
+    # ۳) بررسی خروجی CLI برای seller-audit و configure-llm (حفظ کلیدهای قبلی + restart.txt)
     runner = CliRunner()
     res = runner.invoke(cli_app, ["seller-audit", "--page-id", "1"])
     assert res.exit_code == 0 and "readiness_plan" in res.stdout
+
+    tmp_env = isolated_seller_db.parent / "cpanel.env"
+    tmp_env.write_text(
+        "BOXAPI_API_KEY=keep-secret-1\nQWEN_BASE_URL=http://old/v1\n", encoding="utf-8"
+    )
+    with MockOpenAIServer(
+        behavior=lambda _p, _n: (
+            200,
+            {"choices": [{"message": {"content": '{"ok": true}'}}]},
+        )
+    ) as srv2:
+        res_cfg = runner.invoke(
+            cli_app,
+            [
+                "configure-llm",
+                "--base-url",
+                srv2.url,
+                "--api-key",
+                "k-test",
+                "--env-file",
+                str(tmp_env),
+            ],
+        )
+        assert res_cfg.exit_code == 0
+        saved_env = tmp_env.read_text(encoding="utf-8")
+        assert "BOXAPI_API_KEY=keep-secret-1" in saved_env
+        assert f"QWEN_BASE_URL={srv2.url}" in saved_env
+        assert (isolated_seller_db.parent / "tmp" / "restart.txt").is_file()
+        assert json.loads(res_cfg.stdout)["probe"]["chat_test_ok"] is True

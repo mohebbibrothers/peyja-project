@@ -356,7 +356,11 @@ async def get_system_llm_probe(
 @router.post("/api/system/llm-test")
 async def post_system_llm_test(req: LlmTestReq) -> dict[str, Any]:
     """ارسال یک درخواست استخراج آزمایشی از همین هاست به Qwen و گزارش کامل تأخیر و JSON."""
-    diag = await diagnose_llm_connectivity(run_chat_test=True, reload_settings=req.reload_env)
+    diag = await diagnose_llm_connectivity(
+        run_chat_test=True,
+        test_prompt=req.caption,
+        reload_settings=req.reload_env,
+    )
     return {
         "ok": bool(diag.get("reachable") and diag.get("chat_test_ok")),
         "caption_tested": req.caption,

@@ -454,12 +454,14 @@ async def _doctor(vlm_only: bool = False, base_url: str = "", model: str = "") -
     target_url = base_url or settings.qwen_base_url
     target_model = model or settings.qwen_model
     try:
-        from peyja.provider.llm import QwenLocalProvider
+        from peyja.provider.llm import QwenLocalProvider, _parse_extra_headers
 
         qwen = QwenLocalProvider(
             base_url=target_url,
             model=target_model,
             api_key=settings.qwen_api_key,
+            verify_ssl=settings.qwen_verify_ssl,
+            extra_headers=_parse_extra_headers(settings.qwen_custom_headers),
             timeout=5.0,
             max_retries=1,
         )
@@ -1528,6 +1530,9 @@ def vlm_probe_cmd(
         help="ارسال یک درخواست آزمایشی واقعی به /chat/completions و سنجش زمان پاسخ",
     ),
     base_url: str = typer.Option("", "--base-url", help="آدرس اختیاری برای آزمایش"),
+    api_key: str | None = typer.Option(None, "--api-key", help="توکن Bearer اختیاری برای آزمایش"),
+    model: str = typer.Option("", "--model", help="نام مدل اختیاری برای آزمایش"),
+    insecure: bool = typer.Option(False, "--insecure", help="ردکردن موقت اعتبارسنجی گواهی SSL"),
 ) -> None:
     """بررسی دقیق دسترسی زنده به مدل Qwen (روی WireGuard یا پروکسی روی cPanel)."""
     from peyja.provider.llm import diagnose_llm_connectivity
@@ -1535,10 +1540,123 @@ def vlm_probe_cmd(
     rep = asyncio.run(
         diagnose_llm_connectivity(
             base_url=base_url or None,
+            model=model or None,
+            api_key=api_key,
+            verify_ssl=False if insecure else None,
             run_chat_test=chat_test,
         )
     )
     typer.echo(json.dumps(rep, ensure_ascii=False, indent=2))
+
+
+@app.command("configure-llm")
+def configure_llm_cmd(
+    base_url: str = typer.Option(
+        "", "--base-url", help="آدرس API مدل (مثلاً https://llm.site.ir/v1)"
+    ),
+    api_key: str | None = typer.Option(None, "--api-key", help="کلید Bearer پروکسی"),
+    model: str = typer.Option("", "--model", help="نام مدل (پیش‌فرض qwen3.6-35b-a3b)"),
+    bridge_token: str | None = typer.Option(
+        None, "--bridge-token", help="توکن WORKER_BRIDGE_TOKEN برای حالت بدون تونل"
+    ),
+    verify_ssl: bool | None = typer.Option(
+        None, "--verify-ssl/--insecure", help="فعال یا غیرفعال‌کردن بررسی گواهی TLS"
+    ),
+    enable_thinking: bool = typer.Option(
+        False, "--think/--no-think", help="روشن/خاموش کردن حالت تفکر مدل (برای cPanel: خاموش)"
+    ),
+    env_file: Path = typer.Option(Path(".env"), "--env-file", help="مسیر فایل تنظیمات .env"),
+    restart: bool = typer.Option(
+        True, "--restart/--no-restart", help="لمس tmp/restart.txt برای ریستارت Passenger"
+    ),
+    test_after: bool = typer.Option(
+        True, "--test/--no-test", help="اجرای فوری تست اتصال پس از ذخیره تنظیمات"
+    ),
+) -> None:
+    """تنظیم امن و یک‌مرحله‌ای متغیرهای Qwen در فایل .env بدون آسیب به کلیدهای BoxAPI."""
+    from peyja.config import get_settings
+    from peyja.provider.llm import diagnose_llm_connectivity
+
+    updates: dict[str, str] = {
+        "VLM_PROVIDER": "qwen-local",
+        "QWEN_ENABLE_THINKING": "true" if enable_thinking else "false",
+    }
+    if base_url.strip():
+        updates["QWEN_BASE_URL"] = base_url.strip()
+    if api_key is not None:
+        updates["QWEN_API_KEY"] = api_key.strip()
+    if model.strip():
+        updates["QWEN_MODEL"] = model.strip()
+    if bridge_token is not None:
+        updates["WORKER_BRIDGE_TOKEN"] = bridge_token.strip()
+    if verify_ssl is not None:
+        updates["QWEN_VERIFY_SSL"] = "true" if verify_ssl else "false"
+
+    for k, v in updates.items():
+        if "\n" in v or "\r" in v:
+            raise typer.BadParameter(f"مقدار غیرمجاز برای {k}")
+
+    existing_lines: list[str] = []
+    if env_file.is_file():
+        env_file.with_suffix(".env.bak").write_text(
+            env_file.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        existing_lines = env_file.read_text(encoding="utf-8").splitlines()
+
+    seen: set[str] = set()
+    new_lines: list[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in updates:
+                if key not in seen:
+                    new_lines.append(f"{key}={updates[key]}")
+                    seen.add(key)
+                continue
+        new_lines.append(line)
+    for k, v in updates.items():
+        if k not in seen:
+            new_lines.append(f"{k}={v}")
+
+    env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+    restarted = False
+    if restart:
+        tmp_dir = env_file.resolve().parent / "tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        (tmp_dir / "restart.txt").touch()
+        restarted = True
+
+    get_settings.cache_clear()
+    probe: dict[str, object] | None = None
+    if test_after:
+        probe = asyncio.run(
+            diagnose_llm_connectivity(
+                base_url=updates.get("QWEN_BASE_URL"),
+                model=updates.get("QWEN_MODEL"),
+                api_key=updates.get("QWEN_API_KEY"),
+                verify_ssl=(
+                    updates["QWEN_VERIFY_SSL"] == "true" if "QWEN_VERIFY_SSL" in updates else None
+                ),
+                run_chat_test=True,
+                reload_settings=True,
+            )
+        )
+
+    typer.echo(
+        json.dumps(
+            {
+                "ok": True,
+                "env_file": str(env_file),
+                "updated_keys": sorted(updates.keys()),
+                "passenger_restarted": restarted,
+                "probe": probe,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 @app.command("syndicate")

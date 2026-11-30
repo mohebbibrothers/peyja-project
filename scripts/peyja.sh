@@ -1,25 +1,33 @@
 #!/usr/bin/env bash
 # ── ورودی واحد و بدون‌خطای CLI پیجا ─────────────────────────────────────
-# فعال‌سازی venv و ورود به ریشه‌ی اپ را «خودکار» می‌کند تا هیچ‌وقت
-# خطای «python: command not found» یا دیتابیس اشتباه (اجرای از home) پیش نیاید.
-#
-# استفاده (از هر جای هاست):
-#   bash /home/kavehncp/peyja/scripts/peyja.sh doctor
-#   bash /home/kavehncp/peyja/scripts/peyja.sh selftest-webhook --url https://<دامنه>/webhooks/boxapi
+# فعال‌سازی venv (روی هر هاست cPanel با هر نسخه پایتون) و ورود به ریشه‌ی اپ را
+# «خودکار» می‌کند تا هیچ‌وقت خطای «python: command not found» یا دیتابیس اشتباه پیش نیاید.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# اولویت: PEYJA_VENV (دستی) ← مسیر استاندارد هاست cPanel ← venv محلی پروژه
-for act in "${PEYJA_VENV:-}" \
-           /home/kavehncp/virtualenv/peyja/3.12/bin/activate \
-           "$REPO_ROOT/.venv/bin/activate"; do
-  if [ -n "$act" ] && [ -f "$act" ]; then
-    # shellcheck disable=SC1090
-    source "$act"
-    break
-  fi
-done
+# ۱) جست‌وجوی خودکار virtualenv: دستی → هر اپ cPanel (۳.۱۳/۳.۱۲/۳.۱۱) → .venv محلی
+FOUND_VENV=""
+if [ -n "${PEYJA_VENV:-}" ] && [ -f "${PEYJA_VENV}" ]; then
+  FOUND_VENV="${PEYJA_VENV}"
+elif [ -d "${HOME:-}/virtualenv" ]; then
+  for act in $(ls -1r "${HOME}"/virtualenv/*/3.*/bin/activate 2>/dev/null || true); do
+    if [ -f "$act" ]; then
+      FOUND_VENV="$act"
+      break
+    fi
+  done
+fi
+if [ -z "$FOUND_VENV" ] && [ -f "$REPO_ROOT/.venv/bin/activate" ]; then
+  FOUND_VENV="$REPO_ROOT/.venv/bin/activate"
+fi
 
-cd "$REPO_ROOT"   # مهم: دیتابیس/داده‌ها نسبی‌اند؛ اجرا باید از ریشه‌ی اپ باشد
-exec python -m peyja "$@"   # ورودی واحد: packages/peyja/__main__.py → apps.cli.main
+if [ -n "$FOUND_VENV" ]; then
+  # shellcheck disable=SC1090
+  source "$FOUND_VENV"
+else
+  echo "هشدار: محیط مجازی پیدا نشد (PEYJA_VENV، ~/virtualenv/*/3.*/bin/activate یا .venv)." >&2
+fi
+
+cd "$REPO_ROOT"   # دیتابیس/داده‌ها نسبی‌اند؛ اجرا باید از ریشه‌ی اپ باشد
+exec python -m peyja "$@"

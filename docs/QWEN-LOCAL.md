@@ -57,7 +57,7 @@ apps (CLI/worker/loop) ──► get_ai_provider()  ──► QwenLocalProvider 
   - `GET /api/system/llm-probe?chat_test=true` — تست شبکه، `/models` و در صورت فعال‌بودن `chat_test` یک درخواست واقعی `/chat/completions` همراه با تاخیر (`latency_ms`) و توصیه‌گر رفع خطا.
   - `POST /api/system/llm-test` — تست مستقیم هر پرامپت دلخواه از سمت سرور cPanel علیه مدل Qwen فعال.
   - `GET /api/worker/bridge/pending` و `POST /api/worker/bridge/submit` — پل ایمن و توکن‌محور برای اجرای `peyja bridge-worker` روی دستگاه محلیِ متصل به `qwen-local` بدون نیاز به بازکردن پورت ورودی (جزییات Nginx و راه‌اندازی کامل در `docs/DEPLOY-cpanel.md`).
-  - فرمان ارتقایافتهٔ CLI: `peyja vlm-probe --chat-test --base-url ...`.
+  - فرمان‌های ارتقایافتهٔ CLI: `peyja vlm-probe --chat-test --base-url ... --insecure` (با بررسی هم‌زمان TCP/DNS و TLS/Auth) و دستور **`peyja configure-llm`** برای تنظیم ایمن `.env` + ریستارت خودکار Passenger (`tmp/restart.txt`) بدون آسیب به کلیدهای BoxAPI و اجرای **`peyja bridge-worker`** برای حالت بدون تونل.
 
 ## ۳. اثبات‌ها (قانون ۱، ۲، ۴، ۵)
 
