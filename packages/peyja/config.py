@@ -57,13 +57,18 @@ class Settings(BaseSettings):
     vlm_provider: str = "qwen-local"  # "qwen-local" (مغزِ اصلی) | "boxapi" (پشتیبان)
     qwen_base_url: str = "http://10.1.231.22:8000/v1"
     qwen_model: str = "qwen3.6-35b-a3b"
-    qwen_api_key: str = ""  # سرورِ داخلی معمولاً بدون کلید
+    qwen_api_key: str = ""  # سرورِ داخلی بدون کلید؛ در تونل/پروکسی cPanel حتماً Bearer بگذارید
     qwen_timeout: float = 120.0
     qwen_max_retries: int = 3
     qwen_max_tokens: int = 8192  # سقف کافی تا حتی پستِ ۶محصوله با تفکر قطع نشود
     qwen_json_mode: bool = False  # response_format=json_object اگر سرور پشتیبانی کند
-    qwen_enable_thinking: bool | None = None  # False برای سرعت بیشتر (اگر سرور vLLM/SGLang باشد)
+    qwen_enable_thinking: bool | None = (
+        None  # False برای سرعت بیشتر (برای cPanel اکیداً توصیه می‌شود)
+    )
     qwen_context_length: int = 131072
+    qwen_verify_ssl: bool = True  # اگر گواهی TLS تونل/پراکسی خودامضاست False بگذارید
+    qwen_custom_headers: str = ""  # JSON اختیاری مثل {"CF-Access-Client-Id": "..."}
+    worker_bridge_token: str = ""  # توکن احراز هویت پل کارگر WireGuard ↔ cPanel
 
     # ── تبدیل گفتار فارسی به متن (ASR برای ریلز/ویدیو) ───────────────────────
     asr_base_url: str = ""
@@ -88,6 +93,15 @@ class Settings(BaseSettings):
         """کلید HMAC — پیشوند whsec_ (فرمت متداول) حذف می‌شود."""
         s = self.boxapi_webhook_secret
         return s[6:] if s.startswith("whsec_") else s
+
+    @property
+    def effective_bridge_token(self) -> str:
+        """توکن پل بدون‌تونل بین سرور cPanel و کلاینت WireGuard."""
+        return (
+            self.worker_bridge_token.strip()
+            or self.webhook_secret_key.strip()
+            or self.qwen_api_key.strip()
+        )
 
     def effective_asr_url_and_key(self) -> tuple[str, str]:
         """نشانی و کلید فعال ASR برای ویدیو (صریح یا fallback به BoxAPI AI)."""

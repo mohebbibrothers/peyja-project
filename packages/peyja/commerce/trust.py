@@ -190,6 +190,84 @@ async def compute_agent_readiness(session: AsyncSession, page_id: int) -> dict[s
             "priced_products": priced_cnt,
             "on_request_products": on_req_cnt,
             "fresh_offers": fresh_cnt,
+            "stale_offers": max(0, offers_cnt - fresh_cnt),
         },
         "recommendations": tips,
+    }
+
+
+async def compute_readiness_plan(session: AsyncSession, page_id: int) -> dict[str, Any]:
+    """شبیه‌ساز ارتقای Agent-Readiness Score (محاسبه دقیقِ افزایش امتیاز برای هر اقدام فروشنده)."""
+    cur = await compute_agent_readiness(session, page_id)
+    pol = (
+        await session.execute(select(SellerPolicy).where(SellerPolicy.page_id == page_id))
+    ).scalar_one_or_none()
+    stats = cur["stats"]
+    total_p = max(1, int(stats["total_products"]))
+    confirmed_p = int(stats["confirmed_products"])
+    priced_cnt = int(stats["priced_products"])
+    on_req_cnt = int(stats["on_request_products"])
+    stale_cnt = int(stats.get("stale_offers", 0))
+
+    actions: list[dict[str, Any]] = []
+    if total_p > confirmed_p:
+        pending_n = total_p - confirmed_p
+        gain = round(25.0 - cur["breakdown"]["catalog_coverage_25"], 1)
+        actions.append(
+            {
+                "id": "confirm_pending_catalog",
+                "title": f"تأیید سریع {pending_n} محصولِ استخراج‌شده در صف ۱۰ثانیه‌ای",
+                "gain_points": gain,
+                "effort": "۱ تا ۲ دقیقه",
+                "endpoint": "/api/seller/catalog/bulk-verify",
+            }
+        )
+    if total_p > priced_cnt:
+        missing_p = total_p - priced_cnt
+        gain = round(20.0 - cur["breakdown"]["price_explicitness_20"], 1)
+        actions.append(
+            {
+                "id": "price_on_request_items",
+                "title": (
+                    f"تبدیل {on_req_cnt} محصول «قیمت دایرکت» و {max(0, missing_p - on_req_cnt)} کالای بی‌قیمت به قیمت قطعی"
+                ),
+                "gain_points": gain,
+                "effort": "افزایش مستقیم فروش ایجنتی",
+                "endpoint": "/api/seller/price-benchmark",
+            }
+        )
+    if stale_cnt > 0:
+        gain = round(10.0 - cur["breakdown"]["freshness_10"], 1)
+        actions.append(
+            {
+                "id": "refresh_stale_ttl",
+                "title": f"تازه‌سازی TTL برای {stale_cnt} پیشنهاد منقضی‌شده",
+                "gain_points": gain,
+                "effort": "۱ کلیک در تب کاتالوگ",
+                "endpoint": "/api/seller/catalog/bulk-verify",
+            }
+        )
+    if pol is None or pol.autonomy_level in ("A0", "A1") or pol.kill_switch:
+        gain = round(15.0 - cur["breakdown"]["actionability_15"], 1)
+        actions.append(
+            {
+                "id": "enable_a2_autonomy",
+                "title": "تنظیم سیاست ارسال/مرجوعی و فعال‌سازی سطح A2 (پاسخ و رزرو خودکار منطقه سبز)",
+                "gain_points": max(gain, round(15.0 - cur["breakdown"]["machine_policies_15"], 1)),
+                "effort": "۳۰ ثانیه در تب سیاست‌ها",
+                "endpoint": "/api/seller/policy",
+            }
+        )
+
+    actions.sort(key=lambda a: float(a["gain_points"]), reverse=True)
+    projected = min(100, round(cur["score"] + sum(float(a["gain_points"]) for a in actions)))
+    return {
+        "page_id": page_id,
+        "current_score": cur["score"],
+        "current_grade": cur["grade"],
+        "projected_score": projected,
+        "projected_grade": "A" if projected >= 85 else ("B" if projected >= 65 else "C"),
+        "breakdown": cur["breakdown"],
+        "stats": stats,
+        "upgrade_actions": actions,
     }

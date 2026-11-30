@@ -169,3 +169,89 @@ cPanel هنگام «Create a New Domain» (حالت Registered Domain) بررس�
 
 نکته‌ی عملیاتی: بعد از selftest ممکن است در لاگ «ارسال پاسخ خودکار ناموفق» ببینید — برای گیرنده‌ی
 مصنوعیِ selftest طبیعی و بی‌اهمیت است؛ مهم HTTP 200 و ثبت event/message است.
+
+---
+
+## اتصال هاست اشتراکی cPanel به مدل محلی `qwen-local` و تست از داخل سرور
+
+### چرا آدرس `http://10.1.231.22:8000/v1` مستقیم روی cPanel کار نمی‌کند؟
+آدرس `10.1.231.22` یک **IP خصوصی (RFC1918)** داخل شبکهٔ WireGuard شماست؛ سرور cPanel (`85.198.13.88`) یک هاست اشتراکی **CloudLinux CageFS** بدون دسترسی `root` و بدون رابط `TUN/TAP` است و بنابراین امکان نصب کلاینت WireGuard روی آن وجود ندارد. افزون بر این، فایروال هاست‌های اشتراکی (CSF) معمولاً پورت‌های غیراستاندارد خروجی مثل `:8000` را می‌بندد و تانل‌های رایگان خارجی (`trycloudflare` / `ngrok`) داخل ایران مستعد قطعی و کندی هستند.
+
+برای همین، پیجا اکنون هر دو مسیر استاندارد را با ابزار عیب‌یابی داخلی پشتیبانی می‌کند:
+
+### مسیر اول (توصیه‌شده برای تست و تولید مستقیم از cPanel): Reverse Proxy امن روی `:443`
+۱. روی سرور/ریلیِ دارای دسترسی به `10.1.231.22:8000` (یا یک VPS داخلی با گواهی HTTPS روی دامنه/زیردامنه مثل `llm.yourdomain.ir`) یک reverse proxy Nginx روی پورت استاندارد **۴۴۳** بگذارید:
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name llm.yourdomain.ir;
+    # ssl_certificate ...; ssl_certificate_key ...;
+
+    # محدودیت IP به سرور cPanel (اختیاری ولی بسیار امن)
+    allow 85.198.13.88;
+    deny all;
+
+    location /v1/ {
+        if ($http_authorization != "Bearer CHANGE_ME_STRONG_SECRET") { return 401; }
+        proxy_pass http://10.1.231.22:8000/v1/;
+        proxy_http_version 1.1;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+۲. در فایل `.env` داخل پوشهٔ cPanel (`/home/USER/peyja/.env`) این خط‌ها را اضافه یا ویرایش کنید:
+
+```env
+VLM_PROVIDER=qwen-local
+QWEN_BASE_URL=https://llm.yourdomain.ir/v1
+QWEN_API_KEY=CHANGE_ME_STRONG_SECRET
+QWEN_MODEL=qwen3.6-35b-a3b
+QWEN_ENABLE_THINKING=false
+QWEN_TIMEOUT=90
+QWEN_VERIFY_SSL=true
+```
+
+۳. **گام حیاتی (هرگز فراموش نشود):** پس از ویرایش `.env`، حتماً Passenger را ریستارت کنید تا کشِ تنظیمات (`@lru_cache` روی `get_settings()`) پاک شود:
+
+```bash
+touch /home/USER/peyja/tmp/restart.txt
+# یا در پنل cPanel → Setup Python App → Restart
+```
+
+۴. **تست مستقیم از داخل سرور cPanel (۳ روش فوری):**
+   - از ترمینال cPanel:
+     ```bash
+     bash /home/USER/peyja/scripts/peyja.sh doctor
+     bash /home/USER/peyja/scripts/peyja.sh vlm-probe --chat-test
+     ```
+   - از مرورگر / `curl` روی دامنه‌ی خود اپ:
+     - بررسی وضعیت و کد عیب‌یابی: `GET https://YOUR_CPANEL_DOMAIN/api/system/llm-probe?chat_test=true`
+     - تست پرامپت واقعی استخراج/چت روی مدل محلی از داخل cPanel:
+       ```bash
+       curl -s -X POST https://YOUR_CPANEL_DOMAIN/api/system/llm-test \
+         -H "Content-Type: application/json" \
+         -d '{"prompt":"قیمت این سرم ۵۵۰ تومنه؛ فقط JSON برگردون","json_mode":true}'
+       ```
+
+### مسیر دوم (بدون باز کردن هیچ پورت ورودی و بدون پراکسی): پل کارگر بدون تونل (`Zero-Tunnel Split-Brain Bridge`)
+اگر اصلاً نمی‌خواهید به سرور GPU یا شبکهٔ شرکت آدرس اینترنتی بدهید:
+۱. در `.env` هاست cPanel یک توکن امنیتی بسازید و Passenger را ریستارت کنید:
+   ```env
+   WORKER_BRIDGE_TOKEN=CHANGE_ME_BRIDGE_SECRET
+   ```
+   (اگر `WORKER_BRIDGE_TOKEN` خالی باشد، کلید `BOXAPI_WEBHOOK_SECRET` پس از حذف پیشوند `whsec_` و در غیر این صورت `QWEN_API_KEY` به‌عنوان توکن پل پذیرفته می‌شود؛ اگر هیچ‌کدام تنظیم نشود، مسیر پل برای امنیت با کد `401` قفل می‌ماند.)
+۲. روی کامپیوتر/سرورِ محلیِ خودتان (که به `10.1.231.22:8000` وصل است) فقط یک بار اجرا کنید:
+   ```bash
+   python -m peyja bridge-worker \
+     --server https://YOUR_CPANEL_DOMAIN \
+     --token CHANGE_ME_BRIDGE_SECRET \
+     --limit 10 \
+     --once
+   ```
+   در این حالت کامپیوتر محلی خودش اتصال خروجی HTTPS به cPanel باز می‌کند (`GET /api/worker/bridge/pending`)، پست‌های استخراج‌نشده را از cPanel می‌گیرد، با `qwen-local` تحلیل می‌کند و نتیجهٔ دقیق را به `POST /api/worker/bridge/submit` روی cPanel تحویل می‌دهد تا عیناً از فیلتر `ExtractionPipeline` و `Evidence` عبور کند.
+

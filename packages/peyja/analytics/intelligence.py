@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import statistics
 from collections import Counter
 from typing import Any
 
@@ -12,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from peyja.catalog_query import collect_catalog_price_alerts, query_catalog
 from peyja.commerce.trust import compute_agent_readiness, compute_trust_passport
-from peyja.extract.catalog import find_brand, find_product_name
-from peyja.loop.windows import WindowState, window_state
+from peyja.extract.catalog import canonical_brand, find_brand, find_product_name, fold
+from peyja.loop.windows import WindowState, can_send, window_state
 from peyja.models import (
     ActionLog,
     Conversation,
@@ -25,6 +26,7 @@ from peyja.models import (
 )
 from peyja.runtime.governor import evaluate_cost_governor
 from peyja.runtime.knowledge import get_or_create_seller_policy, list_knowledge_queue
+from peyja.runtime.verifier import record_agent_audit, verify_outgoing_reply
 
 _INTENT_RE = re.compile(r"(?:قیمت|چند|چنده|موجود|سفارش|خرید|شماره|سایز|رنگ)")
 _SHIPPING_RE = re.compile(r"(?:ارسال|پست|پیک|هزینه|تهران|شهرستان|کی\s*میرسه)")
@@ -312,4 +314,296 @@ async def build_owner_briefing(session: AsyncSession, page_id: int) -> dict[str,
         "decisions": decisions[:3],
         "question": top_question,
         "voc_summary": voc["themes"],
+    }
+
+
+def _norm_key(val: Any) -> str:
+    return fold(str(val or "")).strip()
+
+
+async def benchmark_seller_catalog(session: AsyncSession, page_id: int) -> dict[str, Any]:
+    """رادار قیمت بازار و نشت درآمد فروشنده (M4 Pricing & Competitor Intelligence).
+
+    بدون افشای هویت/دادهٔ خام رقیب: مقایسهٔ تجمیعیِ قیمتِ کاتالوگِ فروشنده در برابر
+    حداقل، میانه و حداکثرِ بازار روی محصولاتِ هم‌برند/هم‌دسته در گراف حقیقت.
+    """
+    seller_items = await query_catalog(session, page_id=page_id, include_rejected=False, limit=500)
+    all_market = await query_catalog(session, include_rejected=False, limit=2000)
+
+    # ایندکس تجمیعی هم‌رده بازار از سایر فروشندگان (فقط مقایسهٔ هم‌محصول یا هم‌برند/دسته؛ هرگز مقایسهٔ نامرتبط مثل ماسک‌ورقه‌ای با سرم!)
+    by_exact: dict[tuple[str, str, str], list[int]] = {}
+    by_prod_cat: dict[tuple[str, str], list[int]] = {}
+    by_brand_cat: dict[tuple[str, str], list[int]] = {}
+    for m in all_market:
+        if int(m["page_id"]) == page_id:
+            continue
+        pr = m.get("price_toman")
+        if not pr or int(pr) <= 0:
+            continue
+        p_int = int(pr)
+        br = _norm_key(canonical_brand(m.get("brand")) or m.get("brand"))
+        cat = _norm_key(m.get("category"))
+        pn = _norm_key(m.get("product_name"))
+        if br and cat and pn:
+            by_exact.setdefault((br, cat, pn), []).append(p_int)
+        if cat and pn:
+            by_prod_cat.setdefault((cat, pn), []).append(p_int)
+        if br and cat:
+            by_brand_cat.setdefault((br, cat), []).append(p_int)
+
+    rows: list[dict[str, Any]] = []
+    overpriced_n = 0
+    underpriced_n = 0
+    competitive_n = 0
+    on_request_n = 0
+    unpriced_n = 0
+    stale_n = 0
+
+    for it in seller_items:
+        pr = int(it["price_toman"]) if it.get("price_toman") else None
+        br = _norm_key(canonical_brand(it.get("brand")) or it.get("brand"))
+        cat = _norm_key(it.get("category"))
+        pn = _norm_key(it.get("product_name"))
+        if it.get("stale"):
+            stale_n += 1
+
+        peers: list[int] = []
+        scope = "none"
+        if br and cat and pn and by_exact.get((br, cat, pn)):
+            peers = by_exact[(br, cat, pn)]
+            scope = "exact_product"
+        elif cat and pn and by_prod_cat.get((cat, pn)):
+            peers = by_prod_cat[(cat, pn)]
+            scope = "product_category"
+        elif br and cat and by_brand_cat.get((br, cat)):
+            peers = by_brand_cat[(br, cat)]
+            scope = "brand_category"
+
+        med = round(statistics.median(peers)) if peers else None
+        m_min = min(peers) if peers else None
+        m_max = max(peers) if peers else None
+        delta_pct: float | None = None
+        if pr is None:
+            if it.get("stock_state") == "on_request":
+                position = "on_request"
+                on_request_n += 1
+                advice = (
+                    f"«قیمت دایرکت» باعث ریزش مشتریان و ایجنت‌های خریدار می‌شود؛ "
+                    f"میانهٔ بازار برای این رده {med:,} تومان است."
+                    if med
+                    else "ثبت قیمت صریح به‌جای «قیمت دایرکت» نرخ تبدیل و امتیاز ایجنتی را بالا می‌برد."
+                )
+            else:
+                position = "no_price"
+                unpriced_n += 1
+                advice = (
+                    f"این کالا قیمت ندارد؛ میانهٔ بازار {med:,} تومان است."
+                    if med
+                    else "برای انتشار در ویترین و فید ترب قیمت محصول را مشخص کنید."
+                )
+        elif med is None:
+            position = "no_market_data"
+            advice = "هنوز نمونهٔ مشابهی از سایر فروشگاه‌ها برای مقایسه ثبت نشده است."
+        else:
+            delta_pct = round(((pr - med) / med) * 100.0, 1)
+            if delta_pct > 15.0:
+                position = "overpriced"
+                overpriced_n += 1
+                advice = f"{delta_pct}٪ بالاتر از میانهٔ بازار ({med:,} تومان) — ریسک از دست رفتن خرید به نفع رقیب."
+            elif delta_pct < -15.0:
+                position = "underpriced"
+                underpriced_n += 1
+                advice = f"{abs(delta_pct)}٪ ارزان‌تر از میانهٔ بازار ({med:,} تومان) — فرصت افزایش حاشیه سود یا تخفیف محدود."
+            else:
+                position = "competitive"
+                competitive_n += 1
+                advice = f"قیمت رقابتی و هم‌راستا با میانهٔ بازار ({med:,} تومان)."
+
+        rows.append(
+            {
+                "product_id": it["id"],
+                "title_fa": it["title_fa"],
+                "brand": it.get("brand"),
+                "category": it.get("category"),
+                "verified": it["verified"],
+                "stale": it.get("stale", False),
+                "seller_price_toman": pr,
+                "market_min_toman": m_min,
+                "market_median_toman": med,
+                "market_max_toman": m_max,
+                "peer_count": len(peers),
+                "match_scope": scope,
+                "delta_pct": delta_pct,
+                "position": position,
+                "advice": advice,
+            }
+        )
+
+    missing_total = on_request_n + unpriced_n
+    # برآورد محافظه‌کارانه از نشت ماهانه روی کالاهای بی‌قیمت/قیمت-دایرکت (~۰.۴ سفارش از دست‌رفته در روز × ۴۵۰هزار)
+    est_monthly_leakage_toman = missing_total * 180_000
+    rows.sort(
+        key=lambda r: (
+            0
+            if r["position"] in ("overpriced", "on_request")
+            else (1 if r["position"] == "no_price" else 2),
+            -(abs(float(r["delta_pct"])) if r["delta_pct"] is not None else 0.0),
+        )
+    )
+    return {
+        "page_id": page_id,
+        "total_products": len(seller_items),
+        "summary": {
+            "overpriced": overpriced_n,
+            "underpriced": underpriced_n,
+            "competitive": competitive_n,
+            "on_request": on_request_n,
+            "no_price": unpriced_n,
+            "stale_offers": stale_n,
+            "estimated_monthly_leakage_toman": est_monthly_leakage_toman,
+        },
+        "items": rows,
+    }
+
+
+async def dispatch_sales_recovery(
+    session: AsyncSession,
+    page_id: int,
+    *,
+    dry_run: bool = True,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """اجرای امن پیگیری مشتریان قیمت‌گرفته در پنجره ۲۴ ساعته با Verifier، نردبان A0-A4 و Audit."""
+    pol = await get_or_create_seller_policy(session, page_id)
+    pg = (await session.execute(select(Page).where(Page.id == page_id))).scalar_one_or_none()
+    rec = await detect_sales_recovery(session, page_id=page_id)
+    leads = [lead for lead in rec["leads"] if lead["can_follow_up_now"]][: max(1, min(limit, 50))]
+
+    allowed_window, win_reason = can_send(WindowState.OPEN_24H)
+    results: list[dict[str, Any]] = []
+    sent_n = 0
+    drafted_n = 0
+    blocked_n = 0
+
+    provider = None
+    if not dry_run and not pol.kill_switch and pol.autonomy_level in ("A2", "A3", "A4"):
+        from peyja.provider.boxapi_official import BoxApiOfficialProvider
+
+        provider = BoxApiOfficialProvider()
+
+    try:
+        for lead in leads:
+            msg = str(lead["suggested_follow_up"])
+            matched = await query_catalog(
+                session, page_id=page_id, q=str(lead["product_hint"]), limit=3
+            )
+            dec = verify_outgoing_reply(
+                msg,
+                matched_items=matched,
+                autonomy_level=pol.autonomy_level,
+                kill_switch=pol.kill_switch,
+            )
+            audit = await record_agent_audit(
+                session,
+                page_id=page_id,
+                agent_name="SalesRecoveryAgent",
+                tool_name="sales_recovery_follow_up",
+                permission_tier="P2",
+                effect="external_dm",
+                verifier_verdict=dec.verdict,
+                verifier_reason=dec.reason,
+                payload={
+                    "conversation_id": lead["conversation_id"],
+                    "buyer_id": lead["buyer_id"],
+                    "dry_run": dry_run,
+                    "message": msg,
+                },
+            )
+            acc_id = str(lead.get("account_id") or (pg.account_id if pg else "") or "")
+            buyer_id = str(lead["buyer_id"])
+
+            if not allowed_window or not dec.allow_send:
+                status = "drafted" if pol.autonomy_level == "A1" else "blocked"
+                if status == "drafted":
+                    drafted_n += 1
+                else:
+                    blocked_n += 1
+                results.append(
+                    {
+                        "conversation_id": lead["conversation_id"],
+                        "buyer_id": buyer_id,
+                        "status": status,
+                        "reason": dec.reason if not dec.allow_send else win_reason,
+                        "message": msg,
+                        "replay_ref": audit.replay_ref,
+                    }
+                )
+                continue
+
+            if dry_run:
+                drafted_n += 1
+                results.append(
+                    {
+                        "conversation_id": lead["conversation_id"],
+                        "buyer_id": buyer_id,
+                        "status": "preview",
+                        "reason": "پیش‌نمایش تأییدشده توسط Verifier (برای ارسال واقعی dry_run=false بزنید)",
+                        "message": msg,
+                        "replay_ref": audit.replay_ref,
+                    }
+                )
+                continue
+
+            send_status = "sent"
+            send_err: str | None = None
+            if provider is not None and acc_id:
+                try:
+                    await provider.send_message(acc_id, buyer_id, msg)
+                    sent_n += 1
+                except Exception as exc:
+                    send_status = "failed"
+                    send_err = str(exc)[:300]
+                    blocked_n += 1
+            else:
+                send_status = "failed"
+                send_err = "account_id متصل به BoxAPI یافت نشد"
+                blocked_n += 1
+
+            session.add(
+                ActionLog(
+                    event_id=audit.replay_ref,
+                    rule_id="sales_recovery_24h",
+                    channel="dm",
+                    account_id=acc_id or None,
+                    target_user_id=buyer_id,
+                    message_preview=msg[:240],
+                    status=send_status,
+                    error=send_err,
+                )
+            )
+            results.append(
+                {
+                    "conversation_id": lead["conversation_id"],
+                    "buyer_id": buyer_id,
+                    "status": send_status,
+                    "error": send_err,
+                    "message": msg,
+                    "replay_ref": audit.replay_ref,
+                }
+            )
+    finally:
+        if provider is not None:
+            await provider.aclose()
+
+    return {
+        "page_id": page_id,
+        "dry_run": dry_run,
+        "autonomy_level": pol.autonomy_level,
+        "kill_switch": pol.kill_switch,
+        "eligible_within_24h": len(leads),
+        "sent_count": sent_n,
+        "drafted_count": drafted_n,
+        "blocked_count": blocked_n,
+        "actionable_now_toman": rec["actionable_now_toman"],
+        "items": results,
     }

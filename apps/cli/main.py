@@ -457,7 +457,11 @@ async def _doctor(vlm_only: bool = False, base_url: str = "", model: str = "") -
         from peyja.provider.llm import QwenLocalProvider
 
         qwen = QwenLocalProvider(
-            base_url=target_url, model=target_model, timeout=5.0, max_retries=1
+            base_url=target_url,
+            model=target_model,
+            api_key=settings.qwen_api_key,
+            timeout=5.0,
+            max_retries=1,
         )
         try:
             h = await qwen.health()
@@ -1517,24 +1521,24 @@ def finance_cmd(page_id: int = typer.Option(1, "--page-id")) -> None:
 
 
 @app.command("vlm-probe")
-def vlm_probe_cmd() -> None:
-    """بررسی سریع دسترسی زنده به مدل محلی Qwen (روی ویندوز/WireGuard) و مسیرهای API."""
-    import httpx as _httpx
+def vlm_probe_cmd(
+    chat_test: bool = typer.Option(
+        False,
+        "--chat-test",
+        help="ارسال یک درخواست آزمایشی واقعی به /chat/completions و سنجش زمان پاسخ",
+    ),
+    base_url: str = typer.Option("", "--base-url", help="آدرس اختیاری برای آزمایش"),
+) -> None:
+    """بررسی دقیق دسترسی زنده به مدل Qwen (روی WireGuard یا پروکسی روی cPanel)."""
+    from peyja.provider.llm import diagnose_llm_connectivity
 
-    from peyja.config import get_settings
-
-    settings = get_settings()
-    base = settings.qwen_base_url
-    target = base.rstrip("/") + "/models"
-    out: dict[str, object] = {"llm_url": base, "model": settings.qwen_model, "reachable": False}
-    try:
-        r = _httpx.get(target, timeout=5.0)
-        out["status_code"] = r.status_code
-        out["reachable"] = r.status_code == 200
-        out["preview"] = r.text[:240]
-    except Exception as err:
-        out["error"] = f"{type(err).__name__}: {err}"
-    typer.echo(json.dumps(out, ensure_ascii=False, indent=2))
+    rep = asyncio.run(
+        diagnose_llm_connectivity(
+            base_url=base_url or None,
+            run_chat_test=chat_test,
+        )
+    )
+    typer.echo(json.dumps(rep, ensure_ascii=False, indent=2))
 
 
 @app.command("syndicate")
@@ -1650,6 +1654,105 @@ def gold_report_cmd(
     test_items = json.loads(b3_path.read_text(encoding="utf-8")) if b3_path.is_file() else []
     rep = evaluate_law5_splits(dev_items, test_items)
     typer.echo(json.dumps(rep, ensure_ascii=False, indent=2))
+
+
+@app.command("seller-audit")
+def seller_audit_cmd(
+    page_id: int = typer.Option(1, "--page-id", help="شناسه صفحه فروشنده"),
+) -> None:
+    """گزارش جامع خدمات فروشنده: رادار قیمت بازار + شبیه‌ساز امتیاز آمادگی + بازیابی ۲۴ ساعته."""
+    from peyja.analytics.intelligence import benchmark_seller_catalog, detect_sales_recovery
+    from peyja.commerce.payments import compute_seller_finance_pnl
+    from peyja.commerce.trust import compute_readiness_plan
+    from peyja.db import ensure_schema, get_session_factory
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            bench = await benchmark_seller_catalog(s, page_id)
+            plan = await compute_readiness_plan(s, page_id)
+            rec = await detect_sales_recovery(s, page_id=page_id)
+            pnl = await compute_seller_finance_pnl(s, page_id)
+            return {
+                "page_id": page_id,
+                "readiness_plan": plan,
+                "price_benchmark_summary": bench["summary"],
+                "top_pricing_alerts": bench["items"][:5],
+                "sales_recovery_summary": {
+                    "within_24h_count": rec["within_24h_count"],
+                    "actionable_now_toman": rec["actionable_now_toman"],
+                },
+                "finance_pnl": pnl,
+            }
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("bridge-worker")
+def bridge_worker_cmd(
+    server: str = typer.Option(..., "--server", help="آدرس هاست cPanel (مثلاً https://shop.ir)"),
+    token: str = typer.Option("", "--token", help="توکن پل WORKER_BRIDGE_TOKEN یا WEBHOOK_SECRET"),
+    page_id: int | None = typer.Option(None, "--page-id", help="فیلتر اختیاری روی یک فروشگاه"),
+    limit: int = typer.Option(10, "--limit", min=1, max=50),
+    no_think: bool = typer.Option(True, "--no-think/--think"),
+) -> None:
+    """اجرای کارگر روی سیستم متصل به WireGuard برای استخراج کارهای معطل cPanel با Qwen محلی."""
+    import httpx as _httpx
+
+    from peyja.config import get_settings
+    from peyja.extract.pipeline import ExtractionPipeline
+    from peyja.provider.llm import QwenLocalProvider
+
+    settings = get_settings()
+    eff_token = token or settings.effective_bridge_token
+    if not eff_token:
+        typer.echo("خطا: --token یا WORKER_BRIDGE_TOKEN تنظیم نشده است.", err=True)
+        raise typer.Exit(code=1)
+
+    async def _run() -> dict[str, object]:
+        qwen = QwenLocalProvider(enable_thinking=False if no_think else None)
+        h = await qwen.health()
+        if not h.get("ok"):
+            await qwen.aclose()
+            raise RuntimeError(f"Qwen محلی در دسترس نیست: {h.get('error')}")
+
+        base = server.rstrip("/")
+        hdrs = {"X-Bridge-Token": eff_token}
+        params: dict[str, str | int] = {"limit": limit}
+        if page_id is not None:
+            params["page_id"] = page_id
+
+        processed = 0
+        failed = 0
+        async with _httpx.AsyncClient(timeout=60.0) as cli:
+            r = await cli.get(f"{base}/api/worker/bridge/pending", params=params, headers=hdrs)
+            r.raise_for_status()
+            jobs = r.json().get("jobs") or []
+            # ایجاد یک نمونه سبک برای اجرای _vlm_extract_raw با پرامپت رسمی Note 5/6
+            pipe = ExtractionPipeline(session=None, ai=qwen)  # type: ignore[arg-type]
+            for job in jobs:
+                try:
+                    vlm = await pipe._vlm_extract_raw(str(job.get("caption") or ""))
+                    if vlm is None:
+                        failed += 1
+                        continue
+                    sub = await cli.post(
+                        f"{base}/api/worker/bridge/submit",
+                        json={
+                            "raw_item_id": job["raw_item_id"],
+                            "vlm_payload": vlm.model_dump(),
+                        },
+                        headers=hdrs,
+                    )
+                    sub.raise_for_status()
+                    processed += 1
+                except Exception:
+                    failed += 1
+        await qwen.aclose()
+        return {"fetched": len(jobs), "submitted": processed, "failed": failed}
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

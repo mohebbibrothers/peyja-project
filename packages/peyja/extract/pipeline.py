@@ -23,6 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from peyja.config import get_settings
 from peyja.extract.caption import analyze_caption
 from peyja.extract.catalog import (
+    BRAND_ALIASES,
+    BRANDS,
     canonical_brand,
     find_brand,
     find_latin_series,
@@ -407,7 +409,14 @@ class ExtractionPipeline:
             await self.session.flush()
         return stats
 
-    async def process_raw_item(self, item: RawItem, page_id: int) -> dict[str, int]:
+    async def process_raw_item(
+        self,
+        item: RawItem,
+        page_id: int,
+        *,
+        precomputed_vlm: SafeProductExtraction | None = None,
+        video_transcript_override: str | None = None,
+    ) -> dict[str, int]:
         media = item.raw
         caption_text = media.get("caption")
         if isinstance(caption_text, dict):
@@ -420,14 +429,20 @@ class ExtractionPipeline:
         old_price = signals.prices.old
 
         # ── ترکیب سیگنال‌ها: regex پرقدرت ← چندوجهی (کاروسل/ویدیو/صوت) + VLM معنایی ─
-        vlm_raw: SafeProductExtraction | None = None
-        vlm: SafeProductExtraction | None = None
-        vlm_calls = 0
+        vlm_raw: SafeProductExtraction | None = precomputed_vlm
+        vlm: SafeProductExtraction | None = (
+            precomputed_vlm
+            if (precomputed_vlm is not None and precomputed_vlm.extraction_successful)
+            else None
+        )
+        vlm_calls = 1 if precomputed_vlm is not None else 0
         image_paths: list[Path] = []
-        video_transcript: str | None = None
+        video_transcript: str | None = video_transcript_override
         asr_url, _asr_key = self.settings.effective_asr_url_and_key()
-        if self.ai is not None or asr_url:
-            image_paths, video_transcript = await self._collect_multimodal_inputs(item.id)
+        if precomputed_vlm is None and (self.ai is not None or asr_url):
+            image_paths, collected_transcript = await self._collect_multimodal_inputs(item.id)
+            if not video_transcript and collected_transcript:
+                video_transcript = collected_transcript
 
         analysis_text = (
             f"{caption_text}\n{video_transcript}".strip() if video_transcript else caption_text
@@ -438,11 +453,15 @@ class ExtractionPipeline:
                 regex_price = spoken_sig.prices.current
             if old_price is None and spoken_sig.prices.old is not None:
                 old_price = spoken_sig.prices.old
-        need_vlm = self.ai is not None and (
-            regex_price is None
-            or regex_price.confidence < self.settings.extract_confidence_tau
-            or len(image_paths) >= 2
-            or bool(video_transcript)
+        need_vlm = (
+            precomputed_vlm is None
+            and self.ai is not None
+            and (
+                regex_price is None
+                or regex_price.confidence < self.settings.extract_confidence_tau
+                or len(image_paths) >= 2
+                or bool(video_transcript)
+            )
         )
         if need_vlm:
             vlm_calls = 1
@@ -1318,10 +1337,13 @@ def clean_product_name(
         )
         cleaned = re.sub(rf"(?<!\w){re.escape(s_val)}(?!\w)", " ", cleaned, flags=re.IGNORECASE)
 
-    # حذف برند تکراری از داخل نام محصول (بدون خالی‌شدن نام)
+    # حذف برند تکراری (همهٔ املاها و نام‌های هم‌ارز برند) از داخل نام محصول بدون خالی‌شدن نام
     if brand:
+        canon = canonical_brand(brand) or brand.strip()
+        alias_hits = [al for al, tgt in BRAND_ALIASES.items() if tgt == canon]
+        brand_hits = [b for b in BRANDS if (canonical_brand(b) or b) == canon]
         brand_variants = list(
-            dict.fromkeys([brand.strip(), canonical_brand(brand) or "", brand.replace(" ", "")])
+            dict.fromkeys([brand.strip(), canon, brand.replace(" ", ""), *alias_hits, *brand_hits])
         )
         for bv in sorted([b for b in brand_variants if b], key=len, reverse=True):
             cand = re.sub(rf"(?<!\w){re.escape(bv)}(?!\w)", " ", cleaned, flags=re.IGNORECASE)

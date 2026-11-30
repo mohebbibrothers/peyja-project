@@ -45,6 +45,19 @@ apps (CLI/worker/loop) ──► get_ai_provider()  ──► QwenLocalProvider 
 | `QWEN_MAX_TOKENS` | `8192` | سقف توکن تا مدل روی چندمحصوله‌های شلوغ وسطِ `<think>` قطع نشود |
 | `QWEN_JSON_MODE` | `false` | `response_format=json_object` (اگر سرور پشتیبانی کند) |
 | `QWEN_ENABLE_THINKING` | خالی | `false` برای غیرفعال‌کردن تفکر در سرورهای vLLM/SGLang |
+| `QWEN_VERIFY_SSL` | `true` | برای گواهی‌های SSL خودامضا موقتاً `false` |
+| `QWEN_CUSTOM_HEADERS` | خالی | هدرهای اضافه برای پراکسی/کلودفلر به شکل JSON یا `K:V;K2:V2` |
+| `WORKER_BRIDGE_TOKEN` | خالی | توکن امنیتی مسیرهای `/api/worker/bridge/*` برای حالت بدون تونل |
+
+## ۲.۵. استقرار هاست اشتراکی cPanel و ابزار تشخیص و پل بدون تونل
+
+- از آن‌جا که `10.1.231.22` روی WireGuard خصوصی قرار دارد، سرور اشتراکی cPanel (فاقد `root` و `TUN/TAP`) نمی‌تواند مستقیماً به آن وصل شود.
+- تابع **`diagnose_llm_connectivity()`** در `packages/peyja/provider/llm.py` به‌طور خودکار محیط CageFS/Passenger را شناسایی و علت دقیق خطا را با کد مشخص (`private_ip_on_shared_cpanel`, `auth_failed`, `tls_error`, `timeout`, `model_missing`, `ok`) گزارش می‌کند.
+- **مسیرهای API تست زنده روی خودِ سرور cPanel:**
+  - `GET /api/system/llm-probe?chat_test=true` — تست شبکه، `/models` و در صورت فعال‌بودن `chat_test` یک درخواست واقعی `/chat/completions` همراه با تاخیر (`latency_ms`) و توصیه‌گر رفع خطا.
+  - `POST /api/system/llm-test` — تست مستقیم هر پرامپت دلخواه از سمت سرور cPanel علیه مدل Qwen فعال.
+  - `GET /api/worker/bridge/pending` و `POST /api/worker/bridge/submit` — پل ایمن و توکن‌محور برای اجرای `peyja bridge-worker` روی دستگاه محلیِ متصل به `qwen-local` بدون نیاز به بازکردن پورت ورودی (جزییات Nginx و راه‌اندازی کامل در `docs/DEPLOY-cpanel.md`).
+  - فرمان ارتقایافتهٔ CLI: `peyja vlm-probe --chat-test --base-url ...`.
 
 ## ۳. اثبات‌ها (قانون ۱، ۲، ۴، ۵)
 

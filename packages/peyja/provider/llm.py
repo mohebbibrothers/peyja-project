@@ -22,6 +22,7 @@ import asyncio
 import base64
 import ipaddress
 import json
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -192,6 +193,8 @@ class OpenAICompatProvider:
         max_tokens: int | None = None,
         enable_thinking: bool | None = None,
         trust_env: bool | None = None,
+        verify_ssl: bool = True,
+        extra_headers: dict[str, str] | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -202,11 +205,17 @@ class OpenAICompatProvider:
         self._json_mode = json_mode
         self._max_tokens = max_tokens if (max_tokens and max_tokens > 0) else None
         self._enable_thinking = enable_thinking
+        self._verify_ssl = verify_ssl
+        self._extra_headers = {str(k): str(v) for k, v in (extra_headers or {}).items()}
         effective_trust_env = (
             (not _is_private_or_local_url(self._base_url)) if trust_env is None else trust_env
         )
         self._owns_client = client is None
-        self._client = client or httpx.AsyncClient(timeout=timeout, trust_env=effective_trust_env)
+        self._client = client or httpx.AsyncClient(
+            timeout=timeout,
+            trust_env=effective_trust_env,
+            verify=verify_ssl,
+        )
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -345,10 +354,23 @@ class OpenAICompatProvider:
 
     # ── داخلی ─────────────────────────────────────────────────────────────
     def _headers(self) -> dict[str, str]:
-        h = {"Content-Type": "application/json"}
+        h = {"Content-Type": "application/json", **self._extra_headers}
         if self._api_key:
             h["Authorization"] = f"Bearer {self._api_key}"
         return h
+
+
+def _parse_extra_headers(raw: str) -> dict[str, str]:
+    txt = (raw or "").strip()
+    if not txt:
+        return {}
+    try:
+        parsed = json.loads(txt)
+        if isinstance(parsed, dict):
+            return {str(k): str(v) for k, v in parsed.items() if str(k).strip()}
+    except ValueError:
+        pass
+    return {}
 
 
 class QwenLocalProvider(OpenAICompatProvider):
@@ -365,9 +387,14 @@ class QwenLocalProvider(OpenAICompatProvider):
         max_tokens: int | None = None,
         enable_thinking: bool | None = None,
         trust_env: bool | None = None,
+        verify_ssl: bool | None = None,
+        extra_headers: dict[str, str] | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         s = get_settings()
+        eff_headers = (
+            _parse_extra_headers(s.qwen_custom_headers) if extra_headers is None else extra_headers
+        )
         super().__init__(
             base_url=base_url or s.qwen_base_url,
             model=model or s.qwen_model,
@@ -378,8 +405,166 @@ class QwenLocalProvider(OpenAICompatProvider):
             max_tokens=s.qwen_max_tokens if max_tokens is None else max_tokens,
             enable_thinking=s.qwen_enable_thinking if enable_thinking is None else enable_thinking,
             trust_env=trust_env,
+            verify_ssl=s.qwen_verify_ssl if verify_ssl is None else verify_ssl,
+            extra_headers=eff_headers,
             client=client,
         )
+
+
+def _detect_shared_cpanel_env() -> bool:
+    """تشخیص محیط میزبانی اشتراکی cPanel/Passenger (فاقد تونل کرنل WireGuard)."""
+    if os.getenv("PASSENGER_BASE_URI") or os.getenv("PASSENGER_APP_ENV"):
+        return True
+    home_val = os.getenv("HOME", "")
+    return bool(home_val.startswith("/home/") and Path(home_val, "virtualenv").is_dir())
+
+
+async def diagnose_llm_connectivity(
+    *,
+    base_url: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    run_chat_test: bool = False,
+    reload_settings: bool = False,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """تشخیص کامل وضعیت اتصال سرور/هاست به مدل Qwen + راهنمای دقیق رفع خطا روی cPanel."""
+    if reload_settings:
+        get_settings.cache_clear()
+    s = get_settings()
+    eff_url = (base_url or s.qwen_base_url).rstrip("/")
+    eff_model = model or s.qwen_model
+    eff_key = s.qwen_api_key if api_key is None else api_key
+    parsed = urlparse(eff_url)
+    is_private = _is_private_or_local_url(eff_url)
+    is_cpanel = _detect_shared_cpanel_env()
+    port = parsed.port
+
+    prov = QwenLocalProvider(
+        base_url=eff_url,
+        model=eff_model,
+        api_key=eff_key,
+        timeout=min(float(s.qwen_timeout), 25.0),
+        max_retries=1,
+        enable_thinking=False if s.qwen_enable_thinking is None else s.qwen_enable_thinking,
+        client=client,
+    )
+    out: dict[str, Any] = {
+        "provider": s.vlm_provider,
+        "base_url": eff_url,
+        "model": eff_model,
+        "has_api_key": bool(eff_key),
+        "is_private_ip": is_private,
+        "is_shared_cpanel": is_cpanel,
+        "port": port,
+        "reachable": False,
+        "models": [],
+        "model_matched": False,
+        "chat_test_ok": None,
+        "chat_latency_ms": None,
+        "chat_preview": None,
+        "diagnosis_code": "unknown",
+        "diagnosis_fa": "",
+        "recommendations": [],
+    }
+    try:
+        health = await prov.health()
+        out["models"] = health.get("models") or []
+        out["latency_ms"] = health.get("latency_ms")
+        if not health.get("ok"):
+            err = str(health.get("error") or "")
+            out["error"] = err
+            low = err.lower()
+            if is_private and is_cpanel:
+                out["diagnosis_code"] = "private_ip_on_shared_cpanel"
+                out["diagnosis_fa"] = (
+                    "آدرس فعلی یک IP داخلی WireGuard است (10.x.x.x) و هاست اشتراکی cPanel به تونل WireGuard دسترسی ندارد."
+                )
+                out["recommendations"] = [
+                    "روی سرور Qwen یا یک VPS دارای WireGuard یک پروکسی HTTPS روی پورت ۴۴۳ با احراز هویت Bearer راه‌اندازی کنید و QWEN_BASE_URL را به دامنهٔ HTTPS آن تغییر دهید.",
+                    "یا از «پل کارگر بدون تونل» استفاده کنید: روی سیستم متصل به WireGuard دستور peyja bridge-worker را اجرا کنید.",
+                ]
+            elif "401" in low or "403" in low or "unauthorized" in low:
+                out["diagnosis_code"] = "auth_failed"
+                out["diagnosis_fa"] = (
+                    "خطای احراز هویت (401/403) — مقدار QWEN_API_KEY با توکن پروکسی هم‌خوان نیست."
+                )
+                out["recommendations"] = [
+                    "مقدار دقیق QWEN_API_KEY را در .env هاست ست کرده و اپ را Restart کنید."
+                ]
+            elif "ssl" in low or "certificate" in low or "tls" in low:
+                out["diagnosis_code"] = "tls_error"
+                out["diagnosis_fa"] = "خطای گواهی TLS/SSL هنگام اتصال HTTPS به مدل."
+                out["recommendations"] = [
+                    "گواهی معتبر Let's Encrypt روی پروکسی بگذارید یا موقتاً QWEN_VERIFY_SSL=false ست کنید."
+                ]
+            elif "connecttimeout" in low or "timeout" in low:
+                out["diagnosis_code"] = "timeout_or_firewall"
+                if port and port not in (80, 443):
+                    out["diagnosis_fa"] = (
+                        f"مهلت اتصال به پورت {port} تمام شد — فایروال CSF هاست‌های اشتراکی cPanel معمولاً پورت‌های خروجی غیر از ۴۴۳ را می‌بندد."
+                    )
+                    out["recommendations"] = [
+                        "پروکسی Qwen را روی پورت استاندارد ۴۴۳ (HTTPS) قرار دهید."
+                    ]
+                elif is_private:
+                    out["diagnosis_fa"] = (
+                        "آدرس 10.1.231.22 داخلی است؛ از روی هاست بیرونی یا بدون روشن بودن WireGuard در دسترس نیست."
+                    )
+                    out["recommendations"] = [
+                        "برای تست محلی: WireGuard را روشن کنید. برای تست از هاست cPanel: آدرس عمومی HTTPS در .env هاست بگذارید یا peyja bridge-worker بزنید."
+                    ]
+                else:
+                    out["diagnosis_fa"] = (
+                        "زمان اتصال به سرور مدل به پایان رسید (فایروال یا خاموشی مدل)."
+                    )
+            else:
+                out["diagnosis_code"] = "connect_error"
+                out["diagnosis_fa"] = f"اتصال برقرار نشد: {err[:140]}"
+            return out
+
+        out["reachable"] = True
+        models = list(out["models"])
+        out["model_matched"] = (not models) or (eff_model in models)
+        if not out["model_matched"]:
+            out["diagnosis_code"] = "model_not_found"
+            out["diagnosis_fa"] = f"سرور در دسترس است اما مدل «{eff_model}» در /models نیست."
+            out["recommendations"] = [
+                f"QWEN_MODEL را روی یکی از این‌ها بگذارید: {', '.join(models[:4])}"
+            ]
+            return out
+
+        if run_chat_test:
+            try:
+                res = await prov.chat_detailed(
+                    [
+                        {
+                            "role": "system",
+                            "content": 'فقط یک JSON ساده برگردان: {"ok": true, "price_toman": 500000}',
+                        },
+                        {"role": "user", "content": "قیمت رژلب مای ۵۰۰ تومن"},
+                    ],
+                    temperature=0,
+                    max_tokens=160,
+                )
+                out["chat_latency_ms"] = res.latency_ms
+                out["chat_preview"] = res.content[:180]
+                parsed_json = parse_json_loose(res.content)
+                out["chat_test_ok"] = isinstance(parsed_json, dict)
+            except Exception as exc:
+                out["chat_test_ok"] = False
+                out["error"] = f"chat_test failed: {type(exc).__name__}: {exc}"
+                out["diagnosis_code"] = "chat_test_failed"
+                out["diagnosis_fa"] = (
+                    "لیست مدل‌ها پاسخ داد اما درخواست واقعی chat/completions با خطا مواجه شد."
+                )
+                return out
+
+        out["diagnosis_code"] = "ok"
+        out["diagnosis_fa"] = "اتصال به Qwen کاملاً سالم و آماده بهره‌برداری است."
+        return out
+    finally:
+        await prov.aclose()
 
 
 def get_ai_provider(name: str | None = None) -> Any:

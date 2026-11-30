@@ -334,6 +334,7 @@ async def review_catalog_product(
     action: str,
     price_toman: int | None = None,
     category: str | None = None,
+    on_hand: int | None = None,
     reviewer: str = "seller",
 ) -> dict[str, Any] | None:
     """تأیید یا رد انسانی یک محصول در کاتالوگ با ثبت کامل Evidence (قانون صفر)."""
@@ -355,16 +356,19 @@ async def review_catalog_product(
         .first()
     )
     if variant is None:
-        variant = Variant(product_id=product.id, options=None)
+        variant = Variant(product_id=product.id, options=None, on_hand=on_hand)
         session.add(variant)
         await session.flush()
+    elif on_hand is not None:
+        variant.on_hand = max(0, int(on_hand))
+        variant.version = int(variant.version or 1) + 1
 
     offer_id: int | None = None
     if action == "confirm" and price_toman is not None and price_toman > 0:
         offer = Offer(
             variant_id=variant.id,
             price_minor=int(price_toman),
-            stock_state="in_stock",
+            stock_state="out_of_stock" if on_hand == 0 else "in_stock",
             valid_from=utcnow(),
             ttl_hours=24,
             stale=False,
@@ -383,6 +387,11 @@ async def review_catalog_product(
             .first()
         )
         if existing_offer is not None:
+            if action == "confirm":
+                existing_offer.valid_from = utcnow()
+                existing_offer.stale = False
+                if on_hand == 0:
+                    existing_offer.stock_state = "out_of_stock"
             offer_id = existing_offer.id
 
     session.add(
@@ -464,11 +473,49 @@ async def review_catalog_product(
                 )
             )
     await session.flush()
-    items = await query_catalog(session, limit=500)
-    for it in items:
-        if it["id"] == product.id:
-            return it
+    items = await query_catalog(session, product_id=product.id, limit=1)
+    if items:
+        return items[0]
     return {"id": product.id, "status": product.status, "verified": product.status == "confirmed"}
+
+
+async def bulk_verify_catalog(
+    session: AsyncSession,
+    page_id: int,
+    decisions: list[dict[str, Any]],
+    *,
+    reviewer: str = "seller_cockpit",
+) -> dict[str, Any]:
+    """تأیید، رد یا اصلاح دسته‌جمعی قیمت و موجودی محصولات فقط برای همان فروشنده (ایزوله‌سازی مستاجر)."""
+    updated_items: list[dict[str, Any]] = []
+    skipped_ids: list[int] = []
+    for d in decisions:
+        pid = int(d["product_id"])
+        prod = (
+            await session.execute(
+                select(Product).where(Product.id == pid, Product.page_id == page_id)
+            )
+        ).scalar_one_or_none()
+        if prod is None:
+            skipped_ids.append(pid)
+            continue
+        item = await review_catalog_product(
+            session,
+            pid,
+            action=str(d.get("action") or "confirm"),
+            price_toman=int(d["price_toman"]) if d.get("price_toman") is not None else None,
+            category=str(d["category"]) if d.get("category") else None,
+            on_hand=int(d["on_hand"]) if d.get("on_hand") is not None else None,
+            reviewer=reviewer,
+        )
+        if item is not None:
+            updated_items.append(item)
+    return {
+        "page_id": page_id,
+        "updated_count": len(updated_items),
+        "skipped_ids": skipped_ids,
+        "items": updated_items,
+    }
 
 
 async def lookup_products_by_media_id(

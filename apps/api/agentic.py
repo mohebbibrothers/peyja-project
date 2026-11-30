@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -29,6 +29,11 @@ from peyja.commerce.syndication import (
 )
 from peyja.db import ensure_schema, get_session_factory
 from peyja.models import OutboxMessage
+from peyja.runtime.bridge import (
+    fetch_pending_bridge_jobs,
+    submit_bridge_extraction,
+    verify_bridge_token,
+)
 from peyja.runtime.memory import load_agent_memory
 
 router = APIRouter(tags=["agentic-4sided"])
@@ -49,6 +54,12 @@ class BoothProvisionReq(BaseModel):
     booth_handle: str = Field(..., min_length=2, max_length=120)
     booth_url: str | None = None
     partner_commission_toman: int | None = Field(default=None, ge=0)
+
+
+class BridgeSubmitReq(BaseModel):
+    raw_item_id: int = Field(..., ge=1)
+    vlm_payload: dict[str, Any]
+    video_transcript: str | None = None
 
 
 @router.get("/.well-known/agent.json")
@@ -239,3 +250,47 @@ async def get_seller_memory(
     factory = get_session_factory()
     async with factory() as session:
         return await load_agent_memory(session, page_id=page_id, ig_user_id=ig_user_id)
+
+
+@router.get("/api/worker/bridge/pending")
+async def get_bridge_pending_jobs(
+    page_id: int | None = Query(default=None),
+    limit: int = Query(default=10, ge=1, le=50),
+    x_bridge_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """دریافت کارهای استخراج معطل از cPanel برای اجرا روی سیستم متصل به WireGuard/Qwen."""
+    if not verify_bridge_token(x_bridge_token or authorization):
+        raise HTTPException(status_code=401, detail="توکن پل کارگر نامعتبر یا تنظیم‌نشده است")
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        jobs = await fetch_pending_bridge_jobs(session, page_id=page_id, limit=limit)
+    return {"count": len(jobs), "jobs": jobs}
+
+
+@router.post("/api/worker/bridge/submit")
+async def post_bridge_submit_job(
+    req: BridgeSubmitReq,
+    x_bridge_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """ثبت نتیجهٔ استخراج‌شده توسط Qwen (روی WireGuard) درون کاتالوگ اصلی هاست cPanel."""
+    if not verify_bridge_token(x_bridge_token or authorization):
+        raise HTTPException(status_code=401, detail="توکن پل کارگر نامعتبر یا تنظیم‌نشده است")
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        try:
+            out = await submit_bridge_extraction(
+                session,
+                raw_item_id=req.raw_item_id,
+                vlm_payload=req.vlm_payload,
+                video_transcript=req.video_transcript,
+            )
+            await session.commit()
+            return out
+        except ValueError as err:
+            raise HTTPException(status_code=404, detail=str(err)) from None
+        except Exception as err:
+            raise HTTPException(status_code=422, detail=str(err)) from None
