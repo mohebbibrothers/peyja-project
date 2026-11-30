@@ -454,25 +454,18 @@ async def _doctor(vlm_only: bool = False, base_url: str = "", model: str = "") -
     target_url = base_url or settings.qwen_base_url
     target_model = model or settings.qwen_model
     try:
-        from peyja.provider.llm import QwenLocalProvider, _parse_extra_headers
+        from peyja.provider.llm import diagnose_llm_connectivity
 
-        qwen = QwenLocalProvider(
+        diag = await diagnose_llm_connectivity(
             base_url=target_url,
             model=target_model,
             api_key=settings.qwen_api_key,
-            verify_ssl=settings.qwen_verify_ssl,
-            extra_headers=_parse_extra_headers(settings.qwen_custom_headers),
-            timeout=5.0,
-            max_retries=1,
+            run_chat_test=False,
         )
-        try:
-            h = await qwen.health()
-        finally:
-            await qwen.aclose()
-        if h.get("ok"):
-            found_models = h.get("models") or []
+        if diag.get("reachable"):
+            found_models = diag.get("models") or []
             models_str = ", ".join(found_models[:5]) or "—"
-            lat = f" ({h.get('latency_ms')}ms)" if h.get("latency_ms") is not None else ""
+            lat = f" ({diag.get('latency_ms')}ms)" if diag.get("latency_ms") is not None else ""
             checks.append(("مغزِ هوشمند (Qwen محلی)", True, f"{models_str} @ {target_url}{lat}"))
             if found_models and target_model not in found_models:
                 checks.append(
@@ -483,7 +476,8 @@ async def _doctor(vlm_only: bool = False, base_url: str = "", model: str = "") -
                     )
                 )
         else:
-            checks.append(("مغزِ هوشمند (Qwen محلی)", False, str(h.get("error"))[:120]))
+            msg = str(diag.get("diagnosis_fa") or diag.get("error") or "عدم دسترسی")[:140]
+            checks.append(("مغزِ هوشمند (Qwen محلی)", False, msg))
     except Exception as e:
         checks.append(("مغزِ هوشمند (Qwen محلی)", False, str(e)[:120]))
 
@@ -601,6 +595,7 @@ async def _doctor(vlm_only: bool = False, base_url: str = "", model: str = "") -
     if server_ip:
         targets.append((f"IP سرور {server_ip}", server_ip))
 
+    web_results: list[tuple[str, bool, str]] = []
     for label, addr in targets:
         try:
             async with _httpx.AsyncClient(verify=False, timeout=8) as c:
@@ -609,17 +604,30 @@ async def _doctor(vlm_only: bool = False, base_url: str = "", model: str = "") -
                     headers={"Host": web_host} if web_host else None,
                 )
             if r.status_code == 200 and "peyja" in r.text:
-                checks.append((f"وب محلی · {label}", True, "درخواست به اپ رسید ✓"))
+                web_results.append((label, True, "درخواست به اپ رسید ✓"))
             else:
-                checks.append(
+                web_results.append(
                     (
-                        f"وب محلی · {label}",
+                        label,
                         False,
                         f"HTTP {r.status_code} — وب‌سرور به اپ نمی‌رساند (Application URL / .htaccess / docroot)",
                     )
                 )
         except Exception as e:
-            checks.append((f"وب محلی · {label}", False, f"عدم اتصال: {str(e)[:60]}"))
+            web_results.append((label, False, f"عدم اتصال: {str(e)[:60]}"))
+
+    server_ip_ok = any(lbl != "loopback" and ok for lbl, ok, _ in web_results)
+    for label, ok, msg in web_results:
+        if label == "loopback" and not ok and server_ip_ok:
+            checks.append(
+                (
+                    f"وب محلی · {label}",
+                    True,
+                    "روی cPanel طبیعی است (vhost روی IP عمومی سرور بسته شده، نه 127.0.0.1)",
+                )
+            )
+        else:
+            checks.append((f"وب محلی · {label}", ok, msg))
 
     # ── DNS دامنه: آیا نام عمومی به IP همین سرور اشاره می‌کند؟ ──
     if web_host and server_ip:
