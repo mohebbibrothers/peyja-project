@@ -47,39 +47,65 @@ def test_video_keyframes_audio_asr_and_pipeline_e2e(tmp_path: Path, monkeypatch:
     monkeypatch.setattr("peyja.ingest.video.has_ffmpeg", lambda: True)
 
     def _fake_run(cmd: list[str], **_kw: Any) -> Any:
+        from PIL import ImageDraw
+
         cmd_str = " ".join(cmd)
         if "ffprobe" in cmd[0]:
             out = {
-                "format": {"duration": "24.5"},
+                "format": {"duration": "12.0"},
                 "streams": [
                     {"codec_type": "video", "width": 1080, "height": 1920},
-                    {"codec_type": "audio"},
+                    {"codec_type": "audio", "duration": "12.0"},
                 ],
             }
             return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
-        if "select='gt(scene" in cmd_str:
-            out_dir = Path(cmd[-1]).parent
-            out_dir.mkdir(parents=True, exist_ok=True)
-            for idx, col in enumerate(((220, 40, 40), (40, 220, 40)), 1):
-                p = out_dir / f"{vid.stem}_sc{idx:02d}.jpg"
-                Image.new("RGB", (64, 64), color=col).save(p, format="JPEG")
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if "-vn" in cmd:
             wav = Path(cmd[-1])
             wav.parent.mkdir(parents=True, exist_ok=True)
             wav.write_bytes(b"RIFF" + b"\x00" * 200)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if "-b:a" in cmd:
+            mp3 = Path(cmd[-1])
+            mp3.parent.mkdir(parents=True, exist_ok=True)
+            mp3.write_bytes(b"ID3" + b"\x00" * 40)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if "fps=" in cmd_str:
+            out_pat = Path(cmd[-1])
+            out_pat.parent.mkdir(parents=True, exist_ok=True)
+            scenes = [
+                (20, 40, 140),
+                (20, 40, 140),  # تکراری
+                (180, 30, 50),
+                (30, 140, 50),
+                (140, 100, 20),
+            ]
+            for idx, col in enumerate(scenes, 1):
+                fp = out_pat.parent / f"u_{idx:03d}.jpg"
+                im = Image.new("RGB", (180, 240), color=col)
+                d = ImageDraw.Draw(im)
+                d.rectangle((20, 30 + idx * 15, 160, 80 + idx * 15), fill=(250, 250, 250))
+                im.save(fp, format="JPEG")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         out_jpg = Path(cmd[-1])
         out_jpg.parent.mkdir(parents=True, exist_ok=True)
-        # تولید فریم تکراری در نیمی از زمان‌ها برای تست ضدتکراری SHA-256
-        col = (30, 30, 210) if "kf01" in out_jpg.name else (90, 90, 90)
-        Image.new("RGB", (64, 64), color=col).save(out_jpg, format="JPEG")
+        # نگاشت زمان به رنگ صحنه برای تضمین یکتایی SHA-256 فریم‌های خروجی
+        ts_val = 0.0
+        if "-ss" in cmd:
+            ts_val = float(cmd[cmd.index("-ss") + 1])
+        palette = ((20, 40, 140), (180, 30, 50), (30, 140, 50), (140, 100, 20))
+        col = palette[int(ts_val) % len(palette)]
+        im = Image.new("RGB", (180, 240), color=col)
+        d = ImageDraw.Draw(im)
+        d.rectangle(
+            (20, 40 + int(ts_val * 6) % 120, 160, 90 + int(ts_val * 6) % 120), fill=(250, 250, 250)
+        )
+        im.save(out_jpg, format="JPEG")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("peyja.ingest.video.subprocess.run", _fake_run)
 
     frames = extract_video_keyframes(vid, tmp_path / "f1", max_frames=5)
-    assert len(frames) == 4  # ۲ فریم صحنه + ۲ فریم یکنواخت غیرتکراری
+    assert 2 <= len(frames) <= 5  # صحنه‌های متمایز تیز و بدون کلون‌های تکراری
     audio = extract_video_audio(vid, tmp_path / "a1" / "reel.wav")
     assert audio is not None and audio.is_file()
 

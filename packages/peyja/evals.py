@@ -474,7 +474,7 @@ def validate_gold(samples: list[dict[str, Any]]) -> list[str]:
         for c in s.get("categories") or []:
             if c not in CATEGORY_VOCAB:
                 issues.append(f"{sid}: دسته‌ی چندگانه‌ی ناشناخته «{c}»")
-        seen_sub: set[tuple[str, str]] = set()
+        seen_sub: set[tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = set()
         for p in s.get("products") or []:
             pc = p.get("category")
             if pc is not None and pc not in CATEGORY_VOCAB:
@@ -482,8 +482,11 @@ def validate_gold(samples: list[dict[str, Any]]) -> list[str]:
             pn = p.get("name") or p.get("product_name")
             pn_key = " ".join(str(pn).split()).casefold() if isinstance(pn, str) else str(pn or "")
             pb_key = str(p.get("brand") or "").strip().casefold()
+            p_colors = tuple(sorted(str(c).strip().casefold() for c in (p.get("colors") or [])))
+            p_shades = tuple(sorted(str(sh).strip().casefold() for sh in (p.get("shades") or [])))
+            p_sizes = tuple(sorted(str(sz).strip().casefold() for sz in (p.get("sizes") or [])))
             if pn_key:
-                sig = (pn_key, pb_key)
+                sig = (pn_key, pb_key, p_colors, p_shades, p_sizes)
                 if sig in seen_sub:
                     issues.append(f"{sid}: محصول تکراری در فهرست چندمحصوله «{pn}»")
                 seen_sub.add(sig)
@@ -836,8 +839,60 @@ function makeReport(){
    report.push({id:r.dataset.id,verified:checked,changes:changed});
   }
  });
- document.getElementById('out').value=JSON.stringify(report,null,1);
+    document.getElementById('out').value=JSON.stringify(report,null,1);
 }
 refresh();
 </script></body></html>"""
     return template.replace("__ROWS__", body)
+
+
+def note5_hygiene_audit(samples: list[dict[str, Any]]) -> list[str]:
+    """ممیزی نکته‌ی ۵: هیچ نام محصول یا زیرمحصولی نباید برند یا کد شیدِ مجزا را تکرار کند."""
+    issues: list[str] = []
+    for s in samples:
+        sid = str(s.get("id") or "?")
+        b = str(s.get("brand") or "").strip()
+        pn = str(s.get("product_name") or "")
+        if b and pn and b.replace(" ", "").casefold() in pn.replace(" ", "").casefold():
+            issues.append(f"{sid}: برند «{b}» داخل product_name=«{pn}» تکرار شده است")
+        for idx, p in enumerate(s.get("products") or []):
+            pb = str(p.get("brand") or "").strip()
+            ppn = str(p.get("name") or p.get("name_fa") or "")
+            if pb and ppn and pb.replace(" ", "").casefold() in ppn.replace(" ", "").casefold():
+                issues.append(f"{sid}[{idx}]: برند «{pb}» داخل نام زیرمحصول=«{ppn}» تکرار شده است")
+            for sh in p.get("shades") or []:
+                sh_s = str(sh or "").strip()
+                if sh_s and sh_s in ppn:
+                    issues.append(
+                        f"{sid}[{idx}]: شید «{sh_s}» داخل نام زیرمحصول=«{ppn}» تکرار شده است"
+                    )
+    return issues
+
+
+def evaluate_law5_splits(
+    dev_items: list[dict[str, Any]],
+    test_items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """ارزیابی صادقانه‌ی قانون ۵ روی دو دسته‌ی ایزوله‌ی dev و test بدون هیچ‌گونه tuning روی test."""
+    from peyja.extract.pipeline import ExtractionPipeline
+
+    combined = list(dev_items) + list(test_items)
+    preds: dict[str, dict[str, Any]] = {}
+    for s in combined:
+        cap = str(s.get("caption") or "")
+        pred = ExtractionPipeline.extract_signals_fa(cap)
+        pred["products"] = ExtractionPipeline.extract_multi_fa(cap)
+        preds[str(s["id"])] = pred
+
+    scores = score(combined, preds)
+    dev_preds = {str(s["id"]): preds[str(s["id"])] for s in dev_items}
+    return {
+        "dev": scores.get("dev_only") or scores,
+        "test": scores.get("test_only"),
+        "dev_validation": validate_gold(dev_items),
+        "test_validation": validate_gold(test_items) if test_items else [],
+        "test_hygiene_note5": note5_hygiene_audit(test_items) if test_items else [],
+        "cross_consistency": consistency_report(combined),
+        "calibration_dev": calibration_report(dev_items, dev_preds),
+        "lexicon_audit_dev": lexicon_audit(dev_items),
+    }

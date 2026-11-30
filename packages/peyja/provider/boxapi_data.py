@@ -250,7 +250,23 @@ class BoxApiDataProvider:
     # ----- Discovery (ایندکس بازار) -----
     async def hashtag_media(self, name: str) -> list[dict[str, Any]]:
         data = await self._call("hashtag", "get_media", {"name": name})
-        return self._body(data).get("items", []) or []
+        body = self._body(data)
+        items = list(body.get("items") or [])
+        if items:
+            return items
+        # فرمت sections[].layout_content.medias[].media در اینستاگرام ۲۰۲۶
+        extracted: list[dict[str, Any]] = []
+        for sec in body.get("sections") or []:
+            lc = (sec or {}).get("layout_content") or {}
+            for entry in lc.get("medias") or []:
+                media = (entry or {}).get("media")
+                if isinstance(media, dict):
+                    extracted.append(media)
+            for fill in lc.get("fill_items") or []:
+                media = (fill or {}).get("media")
+                if isinstance(media, dict):
+                    extracted.append(media)
+        return extracted
 
     async def similar_accounts(self, ig_user_id: str) -> list[dict[str, Any]]:
         data = await self._call("user", "get_similar_accounts", {"id": ig_user_id})

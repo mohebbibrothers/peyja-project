@@ -116,3 +116,41 @@ def test_batch3_holdout_strict_law5_zero_leakage() -> None:
         assert item.get("category") is None
         assert item.get("brand") is None
         assert item.get("products") == []
+
+
+def test_batch3_gold_integrity_and_note5_hygiene() -> None:
+    """قانون ۵ و نکته‌های ۵ و ۶: batch3-gold باید سالم، بدون تضاد متقاطع و عاری از نشت برند/شید در نام باشد."""
+    from peyja.evals import (
+        consistency_report,
+        evaluate_law5_splits,
+        note5_hygiene_audit,
+        validate_gold,
+    )
+
+    b3_gold_path = GOLD_PATH.with_name("batch3-gold.json")
+    if not b3_gold_path.is_file():
+        return
+    samples = json.loads(GOLD_PATH.read_text(encoding="utf-8"))
+    b2_path = GOLD_PATH.with_name("batch2-multimodal-gold.json")
+    b2 = json.loads(b2_path.read_text(encoding="utf-8")) if b2_path.is_file() else []
+    b3 = json.loads(b3_gold_path.read_text(encoding="utf-8"))
+
+    assert len(b3) == 20
+    assert all(x.get("split") == "test" for x in b3)
+    assert validate_gold(b3) == []
+    assert note5_hygiene_audit(b3) == []
+
+    dev_caps = {str(x.get("caption") or "").strip() for x in (samples + b2)}
+    dev_mids = {str(x.get("ig_media_id")) for x in (samples + b2) if x.get("ig_media_id")}
+    for item in b3:
+        assert str(item.get("caption") or "").strip() not in dev_caps
+        assert str(item.get("ig_media_id") or "") not in dev_mids
+
+    merged_dev = list({str(s["id"]): s for s in (b2 + samples)}.values())
+    cons = consistency_report(merged_dev + b3)
+    assert cons["term_conflicts"] == []
+    assert cons["family_conflicts"] == []
+
+    rep = evaluate_law5_splits(samples, b3)
+    assert rep["test"] is not None
+    assert rep["test"]["n"] == 20

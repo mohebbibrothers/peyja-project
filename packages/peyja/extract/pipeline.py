@@ -86,8 +86,11 @@ VLM_SYSTEM_PROMPT = (
     "   - `haircare`: مراقبت مو (شامپو سر، نرم‌کننده، ماسک/روغن/سرم مو، پوست سر)\n"
     "   - `hygiene`: بهداشتیِ غیردئو (شامپو بدن، ضدعفونی، دستمال، پد بهداشتی)\n"
     "   - `other`: فقط محصول مشخصی بیرون از ۶ دسته‌ی بالا.\n"
-    "۵. **نامِ محصول، برند و مشخصات:**\n"
-    '   - `brand` را همیشه جداگانه پر کن و به نامِ محصول نچسبان — حتی اگر جمع فارسی باشد («اسپریای داو»/«اسپری داو» ⇒ `product_name="اسپری بدن"`, `brand="داو"`) یا فقط در هشتگ بیاید (`#اسپری_داو`, `#نامبوزین`).\n'
+    "۵. **نامِ محصول، برند و مشخصات (جداسازی سخت‌گیرانه):**\n"
+    "   - `brand` را همیشه جداگانه پر کن و هرگز به `product_name` یا `products[*].name_fa` نچسبان "
+    '— حتی اگر جمع فارسی باشد («اسپریای داو»/«اسپری داو» ⇒ `product_name="اسپری بدن"`, `brand="داو"`) یا فقط در هشتگ بیاید (`#اسپری_داو`, `#نامبوزین`) '
+    'و یا کد/شید همراه برند باشد («مداد لب اورلستینگ کد ۰۴ مای» ⇒ `name_fa="مداد لب اورلستینگ"`, `brand="مای"`, `shades=["04"]`).\n'
+    "   - شماره شید/کد رنگ (`شماره 04`، `کد RB06`) و رنگِ مجزا (`صورتی`، `مشکی`) را در `shades`/`colors` بگذار نه در نام محصول.\n"
     "   - عبارتِ کامل و کاتالوگیِ محصول را حفظ کن («رژلب مات»، «مام قارچی»، «شامپو بدون سولفات»، «سرم ضد ریزش»).\n"
     "   - **حفظ نام مدل/سری لاتین:** اگر نامِ مدل/سریِ لاتین کنار برند در متن است (مثل `Rose Done` در «با Rose Done فارماسی...») "
     "حتماً آن نام لاتین را در `product_name` بیاور (مثل `Rose Done` یا `پالت سایه Rose Done`) و هرگز حذفش نکن!\n"
@@ -95,6 +98,7 @@ VLM_SYSTEM_PROMPT = (
     '   - از هشتگ‌ها هم برند، نامِ محصول و رنگ را استخراج کن (`#اسنسصورتی` ⇒ `colors=["صورتی"]`).\n'
     "   - رنگ/تناژ (`colors` مثل «صورتی»، «نود» حتی در «میکاپ صورتی»)، شماره‌ی شید (`shades` مثل «شماره ۱۲» — نه رنگ نه سایز)، "
     'سایز/حجم (`sizes` و اگر `volume_ml` عددی داشت مثل ۵۰ میل، `"50"` را در `sizes` هم بیاور)، `spf`.\n'
+    "   - **منع کامل حدس/واردات از دانش بیرونی:** مشخصاتی مثل حجم (`volume_ml`)، وزن یا `spf` را هرگز از حافظه حدس نزن — فقط وقتی دقیقاً در کپشن، تصویر، ویدیو یا صوتِ همین پست ذکر شده است ثبت کن.\n"
     "۶. **وضعیت موجودی:** `in_stock` (موجود/قیمت‌دار/«همه محصولات موجود») | `out_of_stock` (ناموجود/تمام) | "
     "`on_request` (استعلام قیمت در دایرکت/کامنت: «قیمت دایرکت»، «کلمه X کامنت کن») | `unknown`.\n"
     "۷. **چندمحصوله:** اگر پست چند محصول دارد، «همه» را در آرایه‌ی `products` بیاور "
@@ -415,18 +419,29 @@ class ExtractionPipeline:
         regex_price = signals.prices.current
         old_price = signals.prices.old
 
-        # ── ترکیب سیگنال‌ها: regex پرقدرت ← چندوجهی (کاروسل/ویدیو) + VLM معنایی ─
+        # ── ترکیب سیگنال‌ها: regex پرقدرت ← چندوجهی (کاروسل/ویدیو/صوت) + VLM معنایی ─
         vlm_raw: SafeProductExtraction | None = None
         vlm: SafeProductExtraction | None = None
         vlm_calls = 0
         image_paths: list[Path] = []
         video_transcript: str | None = None
-        if self.ai is not None:
+        asr_url, _asr_key = self.settings.effective_asr_url_and_key()
+        if self.ai is not None or asr_url:
             image_paths, video_transcript = await self._collect_multimodal_inputs(item.id)
+
+        analysis_text = (
+            f"{caption_text}\n{video_transcript}".strip() if video_transcript else caption_text
+        )
+        if video_transcript and regex_price is None:
+            spoken_sig = analyze_caption(video_transcript)
+            if spoken_sig.prices.current is not None and spoken_sig.prices.current.value_toman:
+                regex_price = spoken_sig.prices.current
+            if old_price is None and spoken_sig.prices.old is not None:
+                old_price = spoken_sig.prices.old
         need_vlm = self.ai is not None and (
             regex_price is None
             or regex_price.confidence < self.settings.extract_confidence_tau
-            or len(image_paths) >= 3
+            or len(image_paths) >= 2
             or bool(video_transcript)
         )
         if need_vlm:
@@ -442,8 +457,8 @@ class ExtractionPipeline:
                 vlm = vlm_raw
 
         offline_cat = _guess_category(
-            caption_text + " " + " ".join(signals.hashtags)
-        ) or find_product_category(caption_text)
+            analysis_text + " " + " ".join(signals.hashtags)
+        ) or find_product_category(analysis_text)
 
         # امتناعِ آگاهانه‌ی VLM (قانون هم‌سنگ با hybrid_fuse_dict)
         if (
@@ -503,7 +518,12 @@ class ExtractionPipeline:
         if vlm and vlm.products:
             specs: list[dict[str, Any]] = [
                 {
-                    "name": p.name_fa,
+                    "name": clean_product_name(
+                        p.name_fa,
+                        brand=canonical_brand(p.brand) or p.brand or brand,
+                        colors=p.colors or (),
+                        shades=p.shades or (),
+                    ),
                     "title": p.name_fa or _derive_title(caption_text),
                     "category": p.category or category,
                     "brand": canonical_brand(p.brand) or p.brand or brand,
@@ -516,7 +536,7 @@ class ExtractionPipeline:
                     "old_price": p.old_price_toman,
                     "old_conf": 0.8,
                     "stock": p.stock_state,
-                    "method": "vlm",
+                    "method": "vlm+frames" if image_paths else "vlm",
                     "confidence": max(vlm.confidence, 0.5),
                 }
                 for p in vlm.products
@@ -524,7 +544,12 @@ class ExtractionPipeline:
         elif len(multi_offline) > 1:
             specs = [
                 {
-                    "name": m["product_name"],
+                    "name": clean_product_name(
+                        m["product_name"],
+                        brand=m["brand"] or brand,
+                        colors=m["colors"],
+                        shades=m["shades"],
+                    ),
                     "title": m["product_name"] or _derive_title(m["span"]),
                     "category": m["category"] or category,
                     "brand": m["brand"] or brand,
@@ -543,9 +568,20 @@ class ExtractionPipeline:
                 for m in multi_offline
             ]
         else:
+            cleaned_single = clean_product_name(
+                single_name,
+                brand=brand,
+                colors=colors,
+                shades=shades,
+            )
+            eff_method = method
+            if video_transcript and method == "caption":
+                eff_method = "caption+audio"
+            elif vlm is not None and image_paths and method in ("vlm", "caption"):
+                eff_method = f"{method}+frames"
             specs = [
                 {
-                    "name": single_name,
+                    "name": cleaned_single,
                     "title": title,
                     "category": category,
                     "brand": brand,
@@ -558,7 +594,7 @@ class ExtractionPipeline:
                     "old_price": old_price.value_toman if old_price else None,
                     "old_conf": old_price.confidence if old_price else 0.8,
                     "stock": stock_state,
-                    "method": method,
+                    "method": eff_method,
                     "confidence": confidence,
                 }
             ]
@@ -680,7 +716,7 @@ class ExtractionPipeline:
             await self.session.flush()
             stats["offers"] += 1
 
-            source_type = "vlm" if spec["method"] == "vlm" else "caption"
+            source_type = "vlm" if str(spec["method"]).startswith("vlm") else "caption"
             self.session.add(
                 Evidence(
                     offer_id=offer.id,
@@ -780,6 +816,12 @@ class ExtractionPipeline:
             final_name = f"محصول {series}"
         else:
             final_name = _derive_title(caption_text)
+        final_name = clean_product_name(
+            final_name,
+            brand=raw_brand,
+            colors=signals.colors,
+            shades=signals.shades,
+        )
         stock_state = _infer_stock_state(
             caption_text,
             has_price=bool(price),
@@ -1004,7 +1046,7 @@ class ExtractionPipeline:
                 vres = await process_video_item(
                     vp,
                     vp.parent / f"{vp.stem}_frames",
-                    max_frames=6,
+                    max_frames=8,
                     asr_base_url=asr_url,
                     asr_api_key=asr_key,
                     asr_model=self.settings.asr_model,
@@ -1252,6 +1294,60 @@ def choose_hybrid_category(
     return vlm_category
 
 
+def clean_product_name(
+    name: str | None,
+    *,
+    brand: str | None = None,
+    colors: list[str] | tuple[str, ...] = (),
+    shades: list[str] | tuple[str, ...] = (),
+) -> str | None:
+    """جداسازی تمیز نام محصول از برند، شماره شید و رنگِ تکراری (پاسداشت استاندارد کاتالوگی)."""
+    if not name or not name.strip():
+        return name
+    cleaned = " ".join(name.split()).strip(" -–—|/،")
+    # حذف عبارات صریح کد/شماره شید اگر در فیلد shades ثبت شده‌اند
+    for sh in shades:
+        s_val = str(sh or "").strip()
+        if not s_val:
+            continue
+        cleaned = re.sub(
+            rf"(?:کد|شماره|شید|code|shade|no\.?)\s*{re.escape(s_val)}\b",
+            " ",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(rf"(?<!\w){re.escape(s_val)}(?!\w)", " ", cleaned, flags=re.IGNORECASE)
+
+    # حذف برند تکراری از داخل نام محصول (بدون خالی‌شدن نام)
+    if brand:
+        brand_variants = list(
+            dict.fromkeys([brand.strip(), canonical_brand(brand) or "", brand.replace(" ", "")])
+        )
+        for bv in sorted([b for b in brand_variants if b], key=len, reverse=True):
+            cand = re.sub(rf"(?<!\w){re.escape(bv)}(?!\w)", " ", cleaned, flags=re.IGNORECASE)
+            cand = " ".join(cand.split()).strip(" -–—|/،")
+            if cand and len(cand) >= 2:
+                # اگر با حذف واژه‌ی هم‌نامِ برند/محصول دیگر هیچ نام محصولی نماند یا صرفاً نام برندِ دیگری بماند، حذف نکن
+                if (find_product_name(cleaned) is not None and find_product_name(cand) is None) or (
+                    find_brand(cand) is not None and find_product_name(cand) is None
+                ):
+                    continue
+                cleaned = cand
+
+    # حذف رنگ تکراری انتهایی در صورتی که به فیلد colors منتقل شده و نام محصول هنوز کامل است
+    for col in colors:
+        c_val = str(col or "").strip()
+        if not c_val:
+            continue
+        cand = re.sub(rf"(?<!\w){re.escape(c_val)}(?!\w)", " ", cleaned)
+        cand = " ".join(cand.split()).strip(" -–—|/،")
+        if cand and len(cand) >= 3:
+            cleaned = cand
+
+    cleaned = " ".join(cleaned.split()).strip(" -–—|/،")
+    return cleaned or name.strip()
+
+
 def prefer_product_name(
     vlm_name: str | None, offline_name: str | None, caption: str = ""
 ) -> str | None:
@@ -1316,23 +1412,32 @@ def hybrid_fuse_dict(
         offline_pred.get("category"),
         vlm_has_specific=vlm_has_spec,
     )
+    fused_brand = (
+        canonical_brand(vlm_pred.get("brand")) or vlm_pred.get("brand") or offline_pred.get("brand")
+    )
+    fused_colors = list(
+        dict.fromkeys([*(vlm_pred.get("colors") or []), *(offline_pred.get("colors") or [])])
+    )
+    fused_shades = list(
+        dict.fromkeys([*(vlm_pred.get("shades") or []), *(offline_pred.get("shades") or [])])
+    )
+    raw_fused_name = prefer_product_name(
+        vlm_pred.get("product_name"), offline_pred.get("product_name"), caption
+    )
     return {
         "id": vlm_pred.get("id") or offline_pred.get("id"),
         "price_toman": price,
         "old_price_toman": offline_pred.get("old_price_toman") or vlm_pred.get("old_price_toman"),
         "category": category,
-        "product_name": prefer_product_name(
-            vlm_pred.get("product_name"), offline_pred.get("product_name"), caption
+        "product_name": clean_product_name(
+            raw_fused_name,
+            brand=fused_brand,
+            colors=fused_colors,
+            shades=fused_shades,
         ),
-        "brand": canonical_brand(vlm_pred.get("brand"))
-        or vlm_pred.get("brand")
-        or offline_pred.get("brand"),
-        "colors": list(
-            dict.fromkeys([*(vlm_pred.get("colors") or []), *(offline_pred.get("colors") or [])])
-        ),
-        "shades": list(
-            dict.fromkeys([*(vlm_pred.get("shades") or []), *(offline_pred.get("shades") or [])])
-        ),
+        "brand": fused_brand,
+        "colors": fused_colors,
+        "shades": fused_shades,
         "sizes": list(
             dict.fromkeys([*(vlm_pred.get("sizes") or []), *(offline_pred.get("sizes") or [])])
         ),

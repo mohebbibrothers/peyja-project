@@ -250,46 +250,21 @@ def build_holdout_batch3_from_db(
         if vpath_str and Path(vpath_str).is_file():
             item_work = work_root / f"raw_{rid}"
             fdir = item_work / "frames"
-            existing_kfs = sorted(str(p) for p in fdir.glob("*.jpg")) if fdir.exists() else []
+            existing_kfs = sorted(str(p) for p in fdir.glob("*_hq*.jpg")) if fdir.exists() else []
             if not existing_kfs:
-                kfs = extract_video_keyframes(Path(vpath_str), fdir, max_frames=6, max_edge_px=1024)
+                kfs = extract_video_keyframes(Path(vpath_str), fdir, max_frames=8, max_edge_px=1024)
                 existing_kfs = [str(p) for p in kfs]
             for kf in existing_kfs:
                 if kf not in imgs:
                     imgs.append(kf)
             aud = item_work / "audio.wav"
-            if aud.is_file():
+            mp3_sib = aud.with_suffix(".mp3")
+            if aud.is_file() and mp3_sib.is_file():
                 apath_str = str(aud)
             else:
-                extracted_aud = extract_video_audio(Path(vpath_str), aud)
+                extracted_aud = extract_video_audio(Path(vpath_str), aud, with_mp3=True)
                 if extracted_aud:
                     apath_str = str(extracted_aud)
-            if apath_str:
-                mp3_sib = Path(apath_str).with_suffix(".mp3")
-                if not mp3_sib.is_file():
-                    import shutil
-                    import subprocess
-
-                    if shutil.which("ffmpeg"):
-                        subprocess.run(
-                            [
-                                "ffmpeg",
-                                "-y",
-                                "-v",
-                                "error",
-                                "-i",
-                                apath_str,
-                                "-ac",
-                                "1",
-                                "-ar",
-                                "16000",
-                                "-b:a",
-                                "48k",
-                                str(mp3_sib),
-                            ],
-                            check=False,
-                            timeout=20,
-                        )
 
         extra_meta[str(ig_id)] = {
             "video_path": vpath_str,

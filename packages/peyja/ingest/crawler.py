@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from peyja.config import get_settings
-from peyja.ingest.media import MediaArchiver, media_urls_from_raw
+from peyja.ingest.media import MediaArchiver, media_urls_from_raw, video_urls_from_raw
 from peyja.models import Page, RawItem, utcnow
 from peyja.provider.boxapi_data import BoxApiDataProvider
 
@@ -80,7 +80,8 @@ class Crawler:
                 for m in media_page:
                     raw_item = await self._archive(page.id, "media", m.ig_media_id, m.raw)
                     if archiver and raw_item is not None and downloads < max_downloads:
-                        saved = await archiver.archive_urls(raw_item, media_urls_from_raw(m.raw))
+                        all_urls = [*media_urls_from_raw(m.raw), *video_urls_from_raw(m.raw)]
+                        saved = await archiver.archive_urls(raw_item, all_urls, max_per_item=20)
                         downloads += len(saved)
                     fetched += 1
                 cursor = next_cursor

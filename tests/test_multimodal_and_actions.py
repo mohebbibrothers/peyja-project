@@ -304,3 +304,190 @@ def test_video_media_and_verification_sheet_upgrades(tmp_path: Path) -> None:
 
     # ۴) اطمینان از عدم خطا در extract_video_keyframes هنگام نبود فایل
     assert extract_video_keyframes(tmp_path / "missing.mp4", tmp_path / "out") == []
+
+
+def test_sota_keyframe_shot_plateau_mmr_and_audio_mp3(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    from PIL import Image, ImageDraw, ImageFilter
+
+    from peyja.ingest.video import _score_and_select_shots, has_ffmpeg, process_video_item
+
+    # ساخت فریم‌های ترکیبی واقعی: سیاه، فلش سفید، مقدمه‌ی بوکه، ۳ کلون تیز صحنه‌ی ۱ و ۲ صحنه‌ی تیز دیگر
+    p_dark = tmp_path / "dark.jpg"
+    Image.new("RGB", (320, 480), (5, 5, 5)).save(p_dark)
+
+    p_flash = tmp_path / "flash.jpg"
+    Image.new("RGB", (320, 480), (250, 250, 250)).save(p_flash)
+
+    p_bokeh = tmp_path / "bokeh.jpg"
+    base_b = Image.new("RGB", (320, 480), (140, 120, 110))
+    db = ImageDraw.Draw(base_b)
+    db.rectangle((40, 60, 280, 320), fill=(220, 210, 200))
+    base_b = base_b.filter(ImageFilter.GaussianBlur(radius=14))
+    db2 = ImageDraw.Draw(base_b)
+    db2.text((110, 430), "shop.ir", fill=(255, 255, 255))
+    base_b.save(p_bokeh)
+
+    def _draw_scene(fp: Path, bg: tuple[int, int, int], box_x: int, label: str) -> None:
+        im = Image.new("RGB", (320, 480), bg)
+        d = ImageDraw.Draw(im)
+        for y in range(70, 360, 24):
+            d.rectangle((box_x, y, box_x + 150, y + 12), fill=(250, 250, 250))
+            d.text((box_x + 10, y + 2), label, fill=(20, 20, 20))
+        im.save(fp)
+
+    c1a = tmp_path / "s1_a.jpg"
+    c1b = tmp_path / "s1_b.jpg"
+    c1c = tmp_path / "s1_c.jpg"
+    c2 = tmp_path / "s2.jpg"
+    c3 = tmp_path / "s3.jpg"
+    _draw_scene(c1a, (20, 50, 120), 60, "PROHD 002")
+    _draw_scene(c1b, (20, 50, 120), 60, "PROHD 002")
+    _draw_scene(c1c, (20, 50, 120), 60, "PROHD 002")
+    _draw_scene(c2, (160, 30, 50), 90, "FLORMAR FIX")
+    _draw_scene(c3, (30, 130, 60), 40, "SERUM 30ML")
+
+    raw_cands = [
+        (p_bokeh, 0.15),
+        (p_dark, 0.45),
+        (c1a, 1.50),
+        (c1b, 2.20),
+        (c1c, 3.00),
+        (p_flash, 4.00),
+        (c2, 5.20),
+        (c3, 7.10),
+    ]
+    chosen = _score_and_select_shots(raw_cands, max_frames=8)
+    chosen_names = [c.path.name for c in chosen]
+    assert "dark.jpg" not in chosen_names
+    assert "flash.jpg" not in chosen_names
+    assert "bokeh.jpg" not in chosen_names
+    # ۳ کلون صحنه‌ی ۱ باید به ۱ فریم فشرده شده باشند و صحنه‌های ۲ و ۳ حفظ شوند
+    assert sum(1 for n in chosen_names if n.startswith("s1_")) == 1
+    assert "s2.jpg" in chosen_names and "s3.jpg" in chosen_names
+
+    if has_ffmpeg() and shutil.which("ffmpeg"):
+        clip = tmp_path / "sample.mp4"
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2.5:size=320x480:rate=15",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2.5",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+                str(clip),
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0 and clip.is_file():
+            res = asyncio.run(
+                process_video_item(clip, tmp_path / "vwork", max_frames=4, with_mp3=True)
+            )
+            assert res["has_audio"] is True
+            assert res["audio_duration_sec"] and float(res["audio_duration_sec"]) >= 2.0
+            assert res["mp3_path"] and Path(res["mp3_path"]).is_file()
+            assert 1 <= len(res["keyframes"]) <= 4
+            assert all(Path(kf).is_file() for kf in res["keyframes"])
+
+
+def test_note5_clean_product_name_and_boxapi_hashtag_sections(tmp_path: Path) -> None:
+    import httpx
+
+    from peyja.extract.pipeline import clean_product_name, hybrid_fuse_dict
+    from peyja.provider.boxapi_data import BoxApiDataProvider
+
+    # ۱) تست جداسازی برند و کد شید در clean_product_name (نکته‌ی ۵)
+    assert (
+        clean_product_name(
+            "مداد لب اورلستینگ مای کد 04",
+            brand="مای",
+            shades=["04"],
+        )
+        == "مداد لب اورلستینگ"
+    )
+    assert clean_product_name("کرم مو پنتن", brand="پنتن") == "کرم مو"
+    # وقتی برند هم‌نامِ محصول باشد (مثل «اسنس نامبوزین» با برندِ اشتباهیِ «اسنس»)، نام خراب نشود
+    assert clean_product_name("۲.اسنس نامبوزین", brand="اسنس") == "۲.اسنس نامبوزین"
+
+    fused = hybrid_fuse_dict(
+        "ریمل اسنس صورتی",
+        {
+            "price_toman": None,
+            "old_price_toman": None,
+            "category": "makeup",
+            "product_name": "ریمل",
+            "brand": "اسنس",
+            "colors": ["صورتی"],
+            "shades": [],
+            "sizes": [],
+            "stock_state": "in_stock",
+            "confidence": 0.85,
+            "products": [],
+        },
+        {
+            "price_toman": 550000,
+            "category": "makeup",
+            "product_name": "ریمل اسنس صورتی",
+            "brand": "اسنس",
+            "colors": ["صورتی"],
+            "shades": [],
+            "sizes": [],
+            "stock_state": "in_stock",
+            "confidence": 0.9,
+            "abstained": False,
+        },
+    )
+    assert fused["product_name"] == "ریمل"
+    assert fused["brand"] == "اسنس"
+
+    # ۲) تست پارسر sections[].layout_content.medias[].media در BoxApiDataProvider.hashtag_media
+    def _mock_boxapi(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "done",
+                "response": {
+                    "body": {
+                        "sections": [
+                            {
+                                "layout_content": {
+                                    "medias": [
+                                        {"media": {"pk": "111", "code": "ABC"}},
+                                        {"media": {"pk": "222", "code": "DEF"}},
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                },
+            },
+        )
+
+    async def _run_tag() -> list[dict]:
+        prov = BoxApiDataProvider(token="tok", base_url="https://boxapi.example")
+        await prov._client.aclose()
+        prov._client = httpx.AsyncClient(transport=httpx.MockTransport(_mock_boxapi))
+        try:
+            return await prov.hashtag_media("لوازم_آرایشی")
+        finally:
+            await prov.aclose()
+
+    items = asyncio.run(_run_tag())
+    assert [m["code"] for m in items] == ["ABC", "DEF"]

@@ -1638,5 +1638,19 @@ def enrich_videos_cmd(
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+@app.command("gold-report")
+def gold_report_cmd(
+    gold_dir: Path = typer.Option(Path("evals/gold-100"), "--gold-dir"),
+) -> None:
+    """گزارش صادقانه‌ی قانون ۵ روی `dev` (samples.json) در برابر `test` (batch3-gold.json) + ممیزی نکته ۵."""
+    from peyja.evals import evaluate_law5_splits
+
+    dev_items = json.loads((gold_dir / "samples.json").read_text(encoding="utf-8"))
+    b3_path = gold_dir / "batch3-gold.json"
+    test_items = json.loads(b3_path.read_text(encoding="utf-8")) if b3_path.is_file() else []
+    rep = evaluate_law5_splits(dev_items, test_items)
+    typer.echo(json.dumps(rep, ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()
