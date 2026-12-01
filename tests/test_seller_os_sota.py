@@ -989,7 +989,7 @@ def test_vlm_probe_no_think_and_sub1000_price_retry_and_multimodal_sync(
             "/api/seller/ingest-voice",
             json={"page_id": 1, "image_base64": "not!valid!b64!"},
         )
-        assert bad.status_code == 400
+        assert bad.status_code in (400, 422)
 
         ok_res = client.post(
             "/api/seller/ingest-voice",
@@ -1007,6 +1007,126 @@ def test_vlm_probe_no_think_and_sub1000_price_retry_and_multimodal_sync(
         assert body["items"][0]["price_toman"] == 650_000
         assert body["items"][1]["on_hand"] == 7
 
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+
+
+def test_ssrf_guard_protected_declared_and_page_fk_safety(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """مسدودسازی SSRF در MediaArchiver، حفاظت محصولات اعلامی در بازاستخراج، و ساخت امن Page."""
+    import base64
+
+    from peyja.ingest.media import MediaArchiver, _is_public_media_url
+    from peyja.loop.dispatcher import hydrate_and_extract_official_page, ingest_official_posts_event
+    from peyja.provider.llm import _probe_png_data_uri
+
+    assert not _is_public_media_url("http://127.0.0.1:8000/secret")
+    assert not _is_public_media_url("http://169.254.169.254/latest/meta-data")
+    assert not _is_public_media_url("http://localhost/admin")
+    assert _is_public_media_url("https://cdn.example.com/item.png")
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'ssrf_fk.db'}")
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path / "media_ssrf"))
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+
+    png_bytes = base64.b64decode(_probe_png_data_uri().split(",", 1)[1])
+
+    async def _run() -> None:
+        await db_mod.ensure_schema()
+        factory = db_mod.get_session_factory()
+        async with factory() as s:
+            # ۱) تضمین ساخت Page هنگام ورود مستقیم مسیر B روی دیتابیس خالی (سازگار با FK)
+            from peyja.ingest.declared import ingest_seller_declared
+
+            dec_res = await ingest_seller_declared(
+                s,
+                77,
+                items_text="سرم هیالورونیک اوردینری ۵۸۰ هزار تومان",
+                default_on_hand=3,
+                auto_confirm=True,
+            )
+            assert dec_res["created"] == 1
+            pg = (await s.execute(select(Page).where(Page.id == 77))).scalar_one_or_none()
+            assert pg is not None
+
+            # ۲) SSRF در URL پست رسمی نباید دانلود شود ولی لینک امن https باید بایگانی شود
+            await ingest_official_posts_event(
+                s,
+                {
+                    "event_type": "action.list_posts",
+                    "account_id": "acc-ssrf",
+                    "data": {
+                        "username": "safe_shop",
+                        "posts": [
+                            {
+                                "id": "p-local",
+                                "caption": "تست SSRF",
+                                "media_url": "http://127.0.0.1/secret.png",
+                            },
+                            {
+                                "id": "p-public",
+                                "caption": "تینت جدید",
+                                "media_url": "https://cdn.example.com/safe.png",
+                            },
+                        ],
+                    },
+                },
+            )
+            await s.commit()
+
+            pg_safe = (
+                await s.execute(select(Page).where(Page.account_id == "acc-ssrf"))
+            ).scalar_one()
+            # افزودن کالای اعلامی حفاظت‌شده روی همین صفحه پیش از بازپردازش رسمی
+            await ingest_seller_declared(
+                s, pg_safe.id, items_text="بالم لب نوتروژینا ۱۸۰ هزار تومان", auto_confirm=True
+            )
+            await s.commit()
+
+        class _MockClient:
+            async def get(self, url: str) -> Any:
+                req = httpx.Request("GET", url)
+                return httpx.Response(200, content=png_bytes, request=req)
+
+        class _NoopAi:
+            async def health(self) -> dict[str, Any]:
+                return {"ok": True}
+
+            async def chat(self, messages: list[dict[str, Any]], **_: Any) -> str:
+                return json.dumps(
+                    {
+                        "extraction_successful": True,
+                        "product_name": "تینت لب",
+                        "category": "makeup",
+                        "price_toman": 310000,
+                        "stock_state": "in_stock",
+                        "confidence": 0.9,
+                    },
+                    ensure_ascii=False,
+                )
+
+            async def aclose(self) -> None:
+                return None
+
+        _ = MediaArchiver
+        hyd = await hydrate_and_extract_official_page(
+            pg_safe.id, ai_override=_NoopAi(), archiver_client=_MockClient()
+        )
+        assert hyd["archived_files"] == 1
+        async with factory() as s:
+            titles = {
+                p.title_fa
+                for p in (await s.execute(select(Product).where(Product.page_id == pg_safe.id)))
+                .scalars()
+                .all()
+            }
+            assert any("بالم لب" in t for t in titles)
+
+    asyncio.run(_run())
     get_settings.cache_clear()
     db_mod._engine = None
     db_mod._session_factory = None

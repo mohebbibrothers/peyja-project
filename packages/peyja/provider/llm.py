@@ -535,12 +535,12 @@ async def diagnose_llm_connectivity(
     eff_model = model or s.qwen_model
     eff_key = s.qwen_api_key if api_key is None else api_key
     eff_verify_ssl = s.qwen_verify_ssl if verify_ssl is None else verify_ssl
-    eff_headers = _parse_extra_headers(s.qwen_custom_headers)
     eff_thinking = (
         (False if s.qwen_enable_thinking is None else s.qwen_enable_thinking)
         if enable_thinking is None
         else enable_thinking
     )
+    eff_headers = _parse_extra_headers(s.qwen_custom_headers)
     parsed = urlparse(eff_url)
     host = parsed.hostname or ""
     is_private = _is_private_or_local_url(eff_url)
@@ -570,6 +570,7 @@ async def diagnose_llm_connectivity(
         "model": eff_model,
         "has_api_key": bool(eff_key),
         "verify_ssl": eff_verify_ssl,
+        "think_enabled": eff_thinking,
         "is_private_ip": is_private,
         "is_shared_cpanel": is_cpanel,
         "port": port,
@@ -655,13 +656,18 @@ async def diagnose_llm_connectivity(
             return out
 
         if run_chat_test or test_prompt:
+            using_default_probe = not bool(test_prompt and test_prompt.strip())
             user_prompt = (test_prompt or "قیمت رژلب مای ۵۰۰ تومن").strip()
             try:
                 res = await prov.chat_detailed(
                     [
                         {
                             "role": "system",
-                            "content": 'فقط یک JSON معتبر برگردان؛ قیمت به تومان کامل باشد (مثلاً ۵۰۰ تومن در عرف آرایشی = 500000): {"ok": true, "product_name": "...", "price_toman": 500000}',
+                            "content": (
+                                "فقط یک JSON معتبر برگردان؛ در عرف آرایشی ایران قیمت‌های زیر ۱٬۰۰۰ مانند «۵۰۰ تومن» "
+                                "به معنای ۵۰۰٬۰۰۰ تومان کامل است: "
+                                '{"ok": true, "product_name": "...", "price_toman": 500000}'
+                            ),
                         },
                         {"role": "user", "content": user_prompt},
                     ],
@@ -673,9 +679,8 @@ async def diagnose_llm_connectivity(
                 parsed_json = parse_json_loose(res.content)
                 out["chat_parsed"] = parsed_json if isinstance(parsed_json, dict) else None
                 out["chat_test_ok"] = isinstance(parsed_json, dict)
-                if isinstance(parsed_json, dict) and parsed_json.get("price_toman") is not None:
-                    p_val = parsed_json.get("price_toman")
-                    out["chat_price_toman_normalized"] = isinstance(p_val, int) and p_val >= 1000
+                if using_default_probe and isinstance(parsed_json, dict):
+                    out["chat_price_toman_ok"] = parsed_json.get("price_toman") == 500_000
             except Exception as exc:
                 out["chat_test_ok"] = False
                 out["error"] = f"chat_test failed: {type(exc).__name__}: {exc}"

@@ -1,6 +1,6 @@
 # 📊 گزارش وضعیت پروژه «پیجا» + نقشه‌ی راه گام‌به‌گام
 
-**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.3-sota` — تأیید زندهٔ `doctor 12/12` و `vision_test_ok=true` روی cPanel (`Qwen-VL-30B @ https://ai.aigrant.ir/v1`, `276ms`) + **تکمیل همگام‌سازی خودکار cPanel (`vlm-probe --no-think`), گارد اسکیما و بازپرسی قیمتِ محاوره‌ای (`۵۰۰ تومن ← ۵۰۰٬۰۰۰`), هیدراتاسیون و استخراج پس‌زمینه‌ایِ `sync-official` با `Qwen-VL`, و اندپوینت چندوجهی `POST /api/seller/ingest-voice`** با **۱۹۸ تست سبز (۷۷٫۵۰٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۱»)
+**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.3-sota` — تأیید زندهٔ `doctor 12/12` و `vision_test_ok=true` روی cPanel (`Qwen-VL-30B @ https://ai.aigrant.ir/v1`, `276ms`) + **تکمیل همگام‌سازی خودکار cPanel (`vlm-probe --no-think`), گارد اسکیما و بازپرسی قیمتِ محاوره‌ای (`۵۰۰ تومن ← ۵۰۰٬۰۰۰`), هیدراتاسیون پس‌زمینه‌ای `sync-official` با سپر SSRF و `Qwen-VL`, حفاظت محصولات اعلامی در بازاستخراج, و اندپوینت چندوجهی `POST /api/seller/ingest-voice`** با **۱۹۹ تست سبز (۷۷٫۷۵٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۱»)
 
 ---
 
@@ -337,8 +337,8 @@ python -m apps.cli.main doctor
 - **ممیزی سخت‌گیرانهٔ امنیت، اسکیما و خطای کشف‌شده در لاگ زنده:**
   1. **رفع خطای `vlm-probe --no-think`:** افزودن `--think/--no-think` به `vlm-probe` و `enable_thinking` به `diagnose_llm_connectivity` و `/api/system/llm-probe` تا `scripts/cpanel-sync.sh` بدون خطا تا انتهای `seller-audit --page-id 1` اجرا شود.
   2. **شکار خطای زندهٔ «۵۰۰ تومن ← ۵۰۰» در `Qwen-VL-30B`:** در خروجی چت زنده، مدل روی «قیمت رژلب مای ۵۰۰ تومن» عدد `500` برگرداند. در `schema.py` همان گارد بازهٔ قیمت (`1,000 .. 5,000,000,000`) به `ProductItem` چندمحصوله اضافه شد، قانون صریح «۵۰۰ تومن = ۵۰۰٬۰۰۰» در `VLM_SYSTEM_PROMPT` تقویت شد و `format_validation_retry_reason` راهنمای سه-صفر را روی بازپرسی خودکار (`pipeline.py` و `vlm_bench.py`) قرار داد.
-  3. **تکمیل زنجیرهٔ رسمی `@mmohebbi111` (`sync-official` ← `Qwen-VL`):** `sync-official` اکنون قبل از فراخوانی `list_posts`, پیج رسمی (`username` + `account_id`) را در SQLite ثبت می‌کند و وب‌هوک `action.list_posts` در پس‌زمینه (`hydrate_and_extract_official_page`) عکس‌های پست را دانلود و با `Qwen-VL-30B` استخراج می‌کند.
-  4. **اندپوینت چندوجهی روز ۲ (`POST /api/seller/ingest-voice`):** ورود کاتالوگ از عکس محصول (تکی یا چندمحصوله) + ویس + متن از API و دکمهٔ مستقیم در تب کاتالوگ `/dashboard`.
+  3. **تکمیل زنجیرهٔ رسمی `@mmohebbi111` (`sync-official` ← `Qwen-VL`) + سپر امنیت و تولید:** `sync-official` اکنون قبل از فراخوانی `list_posts`, پیج رسمی (`username` + `account_id` + `ig_user_id`) را در SQLite ثبت می‌کند، وب‌هوک `action.list_posts` و دکمهٔ `sync-pending` عکس‌های پست را از URLهای عمومی (`_is_public_media_url` برای مسدودسازی کامل SSRF روی `127.0.0.1`/IPهای خصوصی/متادیتای ابری) دانلود و با `Qwen-VL-30B` استخراج می‌کنند، و بازاستخراج هرگز رکوردهای `seller_declared`/`voice_note`/`vlm_photo` را حذف نمی‌کند.
+  4. **اندپوینت چندوجهی روز ۲ (`POST /api/seller/ingest-voice`) + سازگاری تولید Postgres:** ورود کاتالوگ از عکس محصول (تکی یا چندمحصوله) + ویس + متن از API و تب کاتالوگ `/dashboard` با تضمین وجود `Page` برای کلید خارجی و گارد سایز/پسوند فایل (`422`), همراه با انتخاب خودکار پیج در `seller-audit --page-id 0`.
   5. **ممیزی‌های قبلیِ `v0.9.2` (CI #53):** اسکریپت `scripts/cpanel-sync.sh`, قفل RFC 9421 روی کلاینت‌های ثبت‌شدهٔ A2A (`403` در امضای جعلی), تأیید سرور-به-سرور `ZarinpalGateway.verify_payment`, حذف هشدار `.getdata()` در Pillow 14 (`_img_pixels`), و گزارش صریح `lexicon_audit_law5_4` با **`dead_keys=[]` روی ۸۵ کلید**.
 
 ---

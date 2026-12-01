@@ -265,6 +265,7 @@ async def _sync_official(account_id: str = "") -> None:
     from peyja.models import Page
     from peyja.provider.boxapi_official import BoxApiOfficialProvider, OfficialApiError
 
+    await ensure_schema()
     provider = BoxApiOfficialProvider()
     try:
         targets: list[tuple[str, str, str | None]] = []
@@ -280,32 +281,26 @@ async def _sync_official(account_id: str = "") -> None:
             typer.echo("❌ هیچ اکانت فعالی در API رسمی پیدا نشد")
             raise typer.Exit(code=1)
 
-        await ensure_schema()
         factory = get_session_factory()
         async with factory() as session:
             for aid, uname, ig_uid in targets:
                 pg = (
                     await session.execute(select(Page).where(Page.account_id == aid))
                 ).scalar_one_or_none()
-                if pg is None and uname != aid:
+                if pg is None and uname and uname != aid:
                     pg = (
                         await session.execute(select(Page).where(Page.username == uname))
                     ).scalar_one_or_none()
                 if pg is None:
                     session.add(
-                        Page(
-                            username=uname,
-                            ig_user_id=ig_uid,
-                            source="official",
-                            account_id=aid,
-                        )
+                        Page(username=uname, ig_user_id=ig_uid, account_id=aid, source="official")
                     )
                 else:
-                    if uname != aid:
-                        pg.username = uname
                     pg.account_id = aid
                     if ig_uid:
                         pg.ig_user_id = ig_uid
+                    if uname and uname != aid and pg.username.startswith("official_"):
+                        pg.username = uname
             await session.commit()
 
         for aid, uname, _ in targets:
@@ -1595,15 +1590,15 @@ def vlm_probe_cmd(
         "--vision-test",
         help="تست چندوجهی ارسال تصویر ۶۴×۶۴ (برای مدل‌های Vision مثل Qwen-VL-30B)",
     ),
-    enable_thinking: bool | None = typer.Option(
-        None,
-        "--think/--no-think",
-        help="روشن/خاموش کردن حالت تفکر مدل برای این تست (مثلاً --no-think)",
-    ),
     base_url: str = typer.Option("", "--base-url", help="آدرس اختیاری برای آزمایش"),
     api_key: str | None = typer.Option(None, "--api-key", help="توکن Bearer اختیاری برای آزمایش"),
     model: str = typer.Option("", "--model", help="نام مدل اختیاری برای آزمایش"),
     insecure: bool = typer.Option(False, "--insecure", help="ردکردن موقت اعتبارسنجی گواهی SSL"),
+    enable_thinking: bool | None = typer.Option(
+        None,
+        "--think/--no-think",
+        help="روشن یا خاموش‌کردن <think> در سرورهای Qwen/vLLM (پیشنهاد: --no-think برای سرعت)",
+    ),
 ) -> None:
     """بررسی دقیق دسترسی زنده به مدل Qwen (روی WireGuard یا درگاه عمومی HTTPS)."""
     from peyja.provider.llm import diagnose_llm_connectivity
@@ -1853,24 +1848,42 @@ def gold_report_cmd(
 
 @app.command("seller-audit")
 def seller_audit_cmd(
-    page_id: int = typer.Option(1, "--page-id", help="شناسه صفحه فروشنده"),
+    page_id: int = typer.Option(1, "--page-id", help="شناسه صفحه فروشنده (۰ = خودکار اولین پیج)"),
 ) -> None:
     """گزارش جامع خدمات فروشنده: رادار قیمت بازار + شبیه‌ساز امتیاز آمادگی + بازیابی ۲۴ ساعته."""
+    from sqlalchemy import select
+
     from peyja.analytics.intelligence import benchmark_seller_catalog, detect_sales_recovery
     from peyja.commerce.payments import compute_seller_finance_pnl
     from peyja.commerce.trust import compute_readiness_plan
     from peyja.db import ensure_schema, get_session_factory
+    from peyja.models import Page
 
     async def _run() -> dict[str, object]:
         await ensure_schema()
         factory = get_session_factory()
         async with factory() as s:
-            bench = await benchmark_seller_catalog(s, page_id)
-            plan = await compute_readiness_plan(s, page_id)
-            rec = await detect_sales_recovery(s, page_id=page_id)
-            pnl = await compute_seller_finance_pnl(s, page_id)
+            eff_id = page_id
+            pg = (
+                (await s.execute(select(Page).order_by(Page.id.asc()).limit(1))).scalars().first()
+                if eff_id <= 0
+                else (await s.execute(select(Page).where(Page.id == eff_id))).scalar_one_or_none()
+            )
+            if pg is None and eff_id == 1:
+                pg = (
+                    (await s.execute(select(Page).order_by(Page.id.asc()).limit(1)))
+                    .scalars()
+                    .first()
+                )
+            if pg is not None:
+                eff_id = int(pg.id)
+            bench = await benchmark_seller_catalog(s, eff_id)
+            plan = await compute_readiness_plan(s, eff_id)
+            rec = await detect_sales_recovery(s, page_id=eff_id)
+            pnl = await compute_seller_finance_pnl(s, eff_id)
             return {
-                "page_id": page_id,
+                "page_id": eff_id,
+                "page_username": pg.username if pg is not None else None,
                 "readiness_plan": plan,
                 "price_benchmark_summary": bench["summary"],
                 "top_pricing_alerts": bench["items"][:5],

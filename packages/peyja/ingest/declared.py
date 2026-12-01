@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from peyja.config import get_settings
 from peyja.extract.pipeline import ExtractionPipeline, build_canonical_key
-from peyja.models import Evidence, Offer, Product, RawItem, Variant, utcnow
+from peyja.models import Evidence, Offer, Page, Product, RawItem, Variant, utcnow
 
 
 async def ingest_seller_declared(
@@ -51,6 +51,11 @@ async def ingest_seller_declared(
     if not combined and not image_paths:
         return {"created": 0, "merged": 0, "items": [], "transcript": transcript}
 
+    # تضمین وجود رکورد صفحه (سازگار با کلید خارجی Postgres/RLS در محیط تولید)
+    if (await session.execute(select(Page).where(Page.id == page_id))).scalar_one_or_none() is None:
+        session.add(Page(id=page_id, username=f"shop_{page_id}", source="declared"))
+        await session.flush()
+
     # بایگانی ورودی اعلامی در raw_items برای تکرارپذیری (Replay)
     raw_digest = hashlib.sha256((combined or str(image_paths)).encode("utf-8")).hexdigest()[:16]
     ig_id = f"declared:{raw_digest}:{uuid.uuid4().hex[:6]}"
@@ -75,27 +80,26 @@ async def ingest_seller_declared(
         vlm = await pipe._vlm_extract_raw(combined, image_paths=list(image_paths))
         if vlm is not None and vlm.extraction_successful:
             used_vlm = True
-            vlm_specs: list[dict[str, Any]] = []
             if vlm.products:
-                for p in vlm.products:
-                    vlm_specs.append(
-                        {
-                            "title": p.name_fa or vlm.title_fa or "محصول اعلام‌شده",
-                            "product_name": p.name_fa or vlm.product_name,
-                            "brand": p.brand or vlm.brand,
-                            "category": p.category or vlm.category,
-                            "colors": p.colors or vlm.colors,
-                            "shades": p.shades or vlm.shades,
-                            "sizes": p.sizes or vlm.sizes,
-                            "price_toman": p.price_toman
-                            if p.price_toman is not None
-                            else (vlm.price_toman if len(vlm.products) == 1 else None),
-                            "stock_state": p.stock_state or vlm.stock_state,
-                            "confidence": max(float(vlm.confidence), 0.75),
-                        }
-                    )
+                vlm_specs = [
+                    {
+                        "title": p.name_fa or vlm.title_fa or "محصول اعلام‌شده",
+                        "product_name": p.name_fa,
+                        "brand": p.brand or vlm.brand,
+                        "category": p.category or vlm.category,
+                        "colors": p.colors or vlm.colors,
+                        "shades": p.shades or vlm.shades,
+                        "sizes": p.sizes or vlm.sizes,
+                        "price_toman": p.price_toman,
+                        "stock_state": p.stock_state
+                        if p.stock_state != "unknown"
+                        else vlm.stock_state,
+                        "confidence": max(float(vlm.confidence), 0.7),
+                    }
+                    for p in vlm.products
+                ]
             else:
-                vlm_specs.append(
+                vlm_specs = [
                     {
                         "title": vlm.title_fa or vlm.product_name or "محصول اعلام‌شده",
                         "product_name": vlm.product_name,
@@ -106,23 +110,21 @@ async def ingest_seller_declared(
                         "sizes": vlm.sizes,
                         "price_toman": vlm.price_toman,
                         "stock_state": vlm.stock_state,
-                        "confidence": max(float(vlm.confidence), 0.75),
+                        "confidence": max(float(vlm.confidence), 0.7),
                     }
-                )
-            if not specs:
+                ]
+            if not specs or len(vlm_specs) > 1:
                 specs = vlm_specs
-            elif len(specs) == 1 and len(vlm_specs) == 1:
-                sp0, vp0 = specs[0], vlm_specs[0]
-                for field in ("price_toman", "brand", "category", "product_name"):
-                    if not sp0.get(field) and vp0.get(field):
-                        sp0[field] = vp0[field]
-                for list_field in ("colors", "shades", "sizes"):
-                    if not sp0.get(list_field) and vp0.get(list_field):
-                        sp0[list_field] = vp0[list_field]
-                if sp0.get("stock_state") in (None, "unknown") and vp0.get("stock_state"):
-                    sp0["stock_state"] = vp0["stock_state"]
-            elif len(vlm_specs) > len(specs):
-                specs = vlm_specs
+            elif vlm_specs:
+                vs = vlm_specs[0]
+                for k in ("product_name", "brand", "category", "price_toman"):
+                    if not specs[0].get(k) and vs.get(k):
+                        specs[0][k] = vs[k]
+                for lk in ("colors", "shades", "sizes"):
+                    if not specs[0].get(lk) and vs.get(lk):
+                        specs[0][lk] = vs[lk]
+                if specs[0].get("stock_state") in (None, "unknown") and vs.get("stock_state"):
+                    specs[0]["stock_state"] = vs["stock_state"]
 
     created = 0
     merged = 0

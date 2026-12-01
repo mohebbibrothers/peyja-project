@@ -32,7 +32,7 @@ from peyja.extract.pipeline import (
     VLM_SYSTEM_PROMPT,
     ExtractionPipeline,
     _defensive_parse,
-    format_validation_retry_reason,
+    format_vlm_retry_reason,
     hybrid_fuse_dict,
 )
 from peyja.extract.schema import SafeProductExtraction
@@ -274,9 +274,7 @@ async def vlm_extract_detailed(
             messages.append(
                 {
                     "role": "user",
-                    "content": VLM_RETRY_PROMPT.format(
-                        reason=format_validation_retry_reason(e)[:500]
-                    ),
+                    "content": VLM_RETRY_PROMPT.format(reason=format_vlm_retry_reason(e)),
                 }
             )
             continue

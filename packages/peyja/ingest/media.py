@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
@@ -37,6 +39,26 @@ def _guess_ext(data: bytes, url: str) -> str:
     return "bin"
 
 
+def _is_public_media_url(url: str) -> bool:
+    """جلوگیری از SSRF هنگام دانلود خودکار مدیا از پیلود وب‌هوک یا کرال."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower()
+    if host in {"localhost", "metadata.google.internal"} or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
 class MediaArchiver:
     def __init__(
         self,
@@ -64,6 +86,8 @@ class MediaArchiver:
         return saved
 
     async def _archive_one(self, raw_item: RawItem, url: str) -> MediaFile | None:
+        if not _is_public_media_url(url):
+            return None
         # اول جستجو در DB — از دانلود تکراری جلوگیری می‌شود
         existing_by_url = (
             await self.session.execute(select(MediaFile).where(MediaFile.url_original == url))

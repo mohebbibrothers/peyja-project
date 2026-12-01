@@ -33,24 +33,26 @@ class ProductItem(BaseModel):
     sizes: list[str] = Field(default_factory=list, description="سایزها/حجم‌ها")
     volume_ml: float | None = Field(default=None, description="حجم به میلی‌لیتر")
     spf: int | None = Field(default=None, description="SPF اگر ذکر شده")
-    price_toman: int | None = Field(default=None, description="قیمت به تومان کامل")
+    price_toman: int | None = Field(
+        default=None, description="قیمت به تومان کامل (مثلا 500000، نه 500)"
+    )
     old_price_toman: int | None = Field(default=None, description="قیمت قبل از تخفیف")
     stock_state: StockState = Field(default="unknown", description="وضعیت موجودی")
 
     @model_validator(mode="after")
-    def _item_business_rules(self) -> ProductItem:
+    def _item_price_rules(self) -> ProductItem:
         for label, v in (
             ("price_toman", self.price_toman),
             ("old_price_toman", self.old_price_toman),
         ):
             if v is not None and not (MIN_PRICE_TOMAN <= v <= MAX_PRICE_TOMAN):
-                raise ValueError(f"products[*].{label}={v} خارج از بازه‌ی معقول است")
+                raise ValueError(f"products[].{label}={v} خارج از بازه‌ی معقول است")
         if (
             self.price_toman is not None
             and self.old_price_toman is not None
             and self.old_price_toman < self.price_toman
         ):
-            raise ValueError("قیمت قدیم محصول نمی‌تواند کمتر از قیمت فعلی باشد")
+            raise ValueError("قیمت قدیمِ محصول نمی‌تواند کمتر از قیمت فعلی باشد")
         return self
 
 

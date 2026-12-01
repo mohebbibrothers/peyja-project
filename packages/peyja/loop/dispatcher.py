@@ -508,7 +508,7 @@ async def hydrate_and_extract_official_page(
     """پس‌زمینه‌ی همگام‌سازی رسمی: دانلود تصاویر پست‌ها + استخراج چندوجهی با Qwen-VL."""
     from peyja.db import ensure_schema, get_session_factory
     from peyja.extract.pipeline import ExtractionPipeline
-    from peyja.ingest.media import MediaArchiver
+    from peyja.ingest.media import MediaArchiver, media_urls_from_raw
     from peyja.provider.llm import OpenAICompatProvider, get_ai_provider
 
     await ensure_schema()
@@ -552,7 +552,12 @@ async def hydrate_and_extract_official_page(
                     ).scalar_one_or_none()
                     if existing_mf is not None:
                         continue
-                    urls = _extract_official_media_urls(raw.raw or {})
+                    urls = list(
+                        dict.fromkeys(
+                            _extract_official_media_urls(raw.raw or {})
+                            + media_urls_from_raw(raw.raw or {})
+                        )
+                    )
                     if not urls:
                         continue
                     saved = await archiver.archive_urls(raw, urls, max_per_item=3)
