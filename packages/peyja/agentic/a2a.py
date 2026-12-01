@@ -164,8 +164,12 @@ async def verify_and_meter_agent_request(
             if not hmac.compare_digest(expected, sig):
                 raise OrderError("invalid_signature", "امضای رمزنگاری RFC 9421 نامعتبر است.")
             verified_crypto = True
-        elif require_registered_sig:
-            raise OrderError("signature_required", "برای این عملیات امضای RFC 9421 الزامی است.")
+        elif require_registered_sig or protocol == "a2a":
+            # هر کلاینت ثبت‌شده روی مسیر تراکنشی A2A باید با RFC 9421 امضا کند (جلوگیری از جعل و شارژ جعلی)
+            raise OrderError(
+                "signature_required",
+                "ایجنت ثبت‌شده باید هر درخواست خود را با RFC 9421 (signature, x-timestamp, x-nonce) امضا کند.",
+            )
         fee_toman = int(client.fee_per_call_toman)
     elif require_registered_sig:
         raise OrderError("unregistered_agent", "ایجنت باید ابتدا در سامانه ثبت‌نام کند.")

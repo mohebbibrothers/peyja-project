@@ -144,8 +144,10 @@ async def verify_payment_callback(
     status: str,
     signature: str,
     paid_amount_toman: int | None = None,
+    zarinpal_merchant_id: str | None = None,
+    sandbox: bool = True,
 ) -> Order:
-    """تأیید callback درگاه با امضای HMAC و مبلغ واقعی سرور (غیرقابل جعل سمت کلاینت)."""
+    """تأیید callback درگاه با امضای HMAC، استعلام سرور-به-سرور زرین‌پال (در صورت اتصال) و مبلغ واقعی سرور."""
     if status.upper() != "OK":
         raise OrderError("payment_cancelled_by_user", "پرداخت توسط کاربر لغو یا ناموفق بوده است.")
     order = (
@@ -158,11 +160,16 @@ async def verify_payment_callback(
     )
     if not hmac.compare_digest(expected_sig, signature or ""):
         raise OrderError("invalid_payment_signature", "امضای درگاه پرداخت نامعتبر است.")
+    payment_ref = authority
+    if zarinpal_merchant_id and not sandbox:
+        gw = ZarinpalGateway(zarinpal_merchant_id, sandbox=False)
+        v_res = await gw.verify_payment(authority=authority, amount_toman=int(order.total_toman))
+        payment_ref = str(v_res.get("ref_id") or authority)
     eff_amount = int(order.total_toman) if paid_amount_toman is None else int(paid_amount_toman)
     return await verify_and_mark_paid(
         session,
         order.order_no,
-        payment_ref=authority,
+        payment_ref=payment_ref,
         paid_amount_toman=eff_amount,
         actor="ipg_callback",
     )

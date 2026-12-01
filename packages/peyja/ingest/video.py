@@ -122,10 +122,16 @@ def probe_video(video_path: Path) -> dict[str, Any]:
     }
 
 
+def _img_pixels(im: Image.Image) -> list[Any]:
+    """استخراج یکنواخت لیست پیکسل‌ها بدون هشدار انقضای Pillow 14."""
+    fn = getattr(im, "get_flattened_data", None)
+    return list(fn() if callable(fn) else im.getdata())
+
+
 def _dhash64(gray: Image.Image) -> int:
     """محاسبه‌ی اثرانگشت ادراکی ۶۴ بیتی (dHash) برای تشخیص تکرار و کات صحنه."""
     small = gray.resize((9, 8), Image.Resampling.BILINEAR)
-    px = list(small.getdata())
+    px = _img_pixels(small)
     bits = 0
     for row in range(8):
         off = row * 9
@@ -160,8 +166,8 @@ def _frame_luma_mad(g1: Image.Image, g2: Image.Image) -> float:
     """اختلاف میانگین روشنایی پیکسلی بین دو فریم متوالی (تشخیص حرکت تند و محوشدگی انتقال)."""
     s1 = g1.resize((64, 64), Image.Resampling.BILINEAR)
     s2 = g2.resize((64, 64), Image.Resampling.BILINEAR)
-    p1 = list(s1.getdata())
-    p2 = list(s2.getdata())
+    p1 = _img_pixels(s1)
+    p2 = _img_pixels(s2)
     return sum(abs(a - b) for a, b in zip(p1, p2, strict=False)) / max(len(p1), 1)
 
 

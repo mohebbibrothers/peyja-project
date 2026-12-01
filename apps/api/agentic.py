@@ -88,7 +88,15 @@ async def a2a_protocol_endpoint(request: Request) -> dict[str, Any]:
         except OrderError as err:
             status = (
                 403
-                if err.code in ("invalid_signature", "replay_detected", "stale_signature")
+                if err.code
+                in (
+                    "invalid_signature",
+                    "replay_detected",
+                    "stale_signature",
+                    "signature_required",
+                    "unregistered_agent",
+                    "agent_disabled",
+                )
                 else 400
             )
             if err.code == "rate_limit_exceeded":

@@ -39,10 +39,10 @@ git checkout -- passenger_wsgi.py
 pip install -e .
 # (جایگزین بدون ترمینال: دکمه‌ی «Run Pip Install» با requirements.txt)
 
-# ۵) بررسی کامل پس از هر git pull روی cPanel (یک‌بار پس از افزودن وابستگی‌ها مثل Pillow، pip install -e . را هم بزنید)
-pip install -q -e .
-bash scripts/peyja.sh doctor
-bash scripts/peyja.sh vlm-probe --chat-test --vision-test
+# ۵) همگام‌سازی ۱دستوری پس از هر تغییر کد روی cPanel (از ریشه مخزن ~/peyja اجرا کنید؛ بدون هیچ مسیر ثابت):
+bash scripts/cpanel-sync.sh
+# (خودکار virtualenv را پیدا/فعال می‌کند، git pull می‌زند، وابستگی‌هایی مثل pillow را داخل همان venv می‌بندد،
+#  tmp/restart.txt را لمس می‌کند، و doctor + vlm-probe --chat-test --vision-test + seller-audit را اجرا می‌کند.)
 ```
 
 ## گام ۳ — راه‌اندازی و آزمون

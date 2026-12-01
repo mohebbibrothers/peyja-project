@@ -15,6 +15,8 @@ CLIها (evals/score.py ، peyja gold-score/gold-sheet) فقط لایه‌ی ن�
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 CATEGORY_VOCAB = {
@@ -886,6 +888,11 @@ def evaluate_law5_splits(
 
     scores = score(combined, preds)
     dev_preds = {str(s["id"]): preds[str(s["id"])] for s in dev_items}
+    adv_path = Path(__file__).resolve().parents[2] / "evals" / "gold-100" / "adversarial.json"
+    adv_items: list[dict[str, Any]] = (
+        json.loads(adv_path.read_text(encoding="utf-8")) if adv_path.is_file() else []
+    )
+    law5_4 = lexicon_audit(list(dev_items) + adv_items)
     return {
         "dev": scores.get("dev_only") or scores,
         "test": scores.get("test_only"),
@@ -895,4 +902,9 @@ def evaluate_law5_splits(
         "cross_consistency": consistency_report(combined),
         "calibration_dev": calibration_report(dev_items, dev_preds),
         "lexicon_audit_dev": lexicon_audit(dev_items),
+        "lexicon_audit_law5_4": {
+            "dead_keys": law5_4["dead_keys"],
+            "single_sample_count": len(law5_4["single_sample_keys"]),
+            "total_keys": len(law5_4["counts"]),
+        },
     }

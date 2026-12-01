@@ -217,6 +217,15 @@ def test_layer2_3_4_rfc9421_a2a_trajectory_and_redteam(isolated_db) -> None:
             assert q["applied_discount_pct"] == 10.0
             assert q["agreed_unit_price_toman"] == 900_000
 
+            # Red-Team 2.5: جعل هویت ایجنت ثبت‌شده بدون امضای RFC 9421 باید مسدود شود (403) و سهمیه‌اش مصرف نشود
+            r_unsigned = await cli.post(
+                "/a2a",
+                json={"action": "discover_catalog", "query": "اوردینری"},
+                headers={"x-agent-id": "buyer-bot-pro"},
+            )
+            assert r_unsigned.status_code == 403
+            assert r_unsigned.json()["detail"]["code"] == "signature_required"
+
             # Red-Team 3: حمله‌ی تکرار (Nonce Replay) با همان nonce باید مسدود شود!
             r_replay = await cli.post("/a2a", content=raw_neg, headers=hdr_neg)
             assert r_replay.status_code == 403

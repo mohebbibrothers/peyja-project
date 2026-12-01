@@ -649,3 +649,123 @@ def test_sota_upgrades_png_readiness_campaigns_closer_and_trust_card(
             assert tr.status_code == 200 and "پاسپورت اعتماد @sota_beauty" in tr.text
 
     asyncio.run(_run())
+
+
+def test_payment_callback_security_zarinpal_and_law5_4_audit(
+    isolated_seller_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """تست امنیت درگاه پرداخت (رد امضای جعلی/مبلغ دست‌کاری‌شده/لغو + تأیید زرین‌پال v4 + دفترکل M7) و ممیزی قانون ۵.۴."""
+    from peyja.commerce.orders import OrderError, create_order
+    from peyja.commerce.payments import (
+        ZarinpalGateway,
+        compute_seller_finance_pnl,
+        create_order_payment_intent,
+        verify_payment_callback,
+    )
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.evals import evaluate_law5_splits
+    from peyja.models import Offer, Page, Product, SellerPolicy, Variant
+
+    async def _run() -> None:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            pg = Page(username="pay_shop", account_id="acc_pay")
+            s.add(pg)
+            await s.flush()
+            pid = pg.id
+            s.add(SellerPolicy(page_id=pid, autonomy_level="A3", escrow_enabled=False))
+            p = Product(
+                page_id=pid,
+                title_fa="کرم آبرسان کلینیک",
+                canonical_key="clinique|کرم آبرسان|skincare",
+                category="skincare",
+                status="confirmed",
+            )
+            s.add(p)
+            await s.flush()
+            v = Variant(product_id=p.id, on_hand=5)
+            s.add(v)
+            await s.flush()
+            s.add(Offer(variant_id=v.id, price_minor=800_000, stock_state="in_stock", stale=False))
+            await s.commit()
+
+            ord1 = await create_order(
+                s,
+                variant_id=v.id,
+                quantity=1,
+                buyer_id="buyer_pay_1",
+                buyer_city="تهران",
+                channel="marketplace",
+                agent_initiated=True,
+                idempotency_key="idem-pay-1",
+            )
+            intent = await create_order_payment_intent(s, ord1.order_no)
+            assert intent["gateway"] == "sandbox_signed"
+
+            # ۱) رد امضای جعلی و پرداخت لغوشده
+            with pytest.raises(OrderError, match="امضای درگاه پرداخت نامعتبر"):
+                await verify_payment_callback(
+                    s,
+                    order_no=ord1.order_no,
+                    authority=intent["authority"],
+                    status="OK",
+                    signature="forged-sig",
+                )
+            with pytest.raises(OrderError, match="لغو یا ناموفق"):
+                await verify_payment_callback(
+                    s,
+                    order_no=ord1.order_no,
+                    authority=intent["authority"],
+                    status="NOK",
+                    signature=intent["signature"],
+                )
+
+            # ۲) رد مبلغ دست‌کاری‌شده
+            with pytest.raises(OrderError):
+                await verify_payment_callback(
+                    s,
+                    order_no=ord1.order_no,
+                    authority=intent["authority"],
+                    status="OK",
+                    signature=intent["signature"],
+                    paid_amount_toman=1_000,
+                )
+
+            # ۳) تأیید سرور-به-سرور زرین‌پال v4
+            async def _fake_verify(
+                self: Any, *, authority: str, amount_toman: int
+            ) -> dict[str, Any]:
+                assert amount_toman == int(ord1.total_toman)
+                return {"verified": True, "ref_id": "ZP-REF-998877"}
+
+            monkeypatch.setattr(ZarinpalGateway, "verify_payment", _fake_verify)
+            paid_ord = await verify_payment_callback(
+                s,
+                order_no=ord1.order_no,
+                authority=intent["authority"],
+                status="OK",
+                signature=intent["signature"],
+                zarinpal_merchant_id="00000000-0000-0000-0000-000000000000",
+                sandbox=False,
+            )
+            assert paid_ord.status == "paid"
+            assert paid_ord.payment_ref == "ZP-REF-998877"
+
+            pnl = await compute_seller_finance_pnl(s, pid)
+            assert pnl["orders_settled_count"] == 1
+            assert pnl["gross_gmv_toman"] == int(ord1.total_toman)
+            assert pnl["aico_gmv_toman"] == int(ord1.total_toman)
+            assert pnl["net_available_payout_toman"] > 0
+            await s.commit()
+
+        # ۴) بررسی خروجی شفاف قانون ۵.۴ در evaluate_law5_splits
+        dev_samples = json.loads(
+            (Path(__file__).resolve().parents[1] / "evals" / "gold-100" / "samples.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        rep = evaluate_law5_splits(dev_samples, [])
+        assert rep["lexicon_audit_law5_4"]["dead_keys"] == []
+
+    asyncio.run(_run())
