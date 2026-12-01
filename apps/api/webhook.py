@@ -153,59 +153,78 @@ async def boxapi_webhook(
     )
 
     # برای هر فرستنده یا کامنت فقط یک پاسخ خودکار (چند پیام در یک payload = یک پاسخ)
+    ai_closer: Any = None
+    if settings.catalog_auto_reply and (
+        settings.qwen_base_url or settings.vlm_provider == "boxapi"
+    ):
+        try:
+            from peyja.provider.llm import get_ai_provider
+
+            ai_closer = get_ai_provider()
+        except Exception:
+            ai_closer = None
+
     replied_to: set[str] = set()
-    async with factory() as session:
-        for classified in classified_list:
-            reply, shadow_draft = await build_catalog_auto_reply(
-                session,
-                classified,
-                fallback_text=settings.auto_reply_text,
-                use_catalog=settings.catalog_auto_reply,
-            )
-            if shadow_draft and (classified.ig_user_id or classified.mid):
-                _log.info(
-                    "📝 پیش‌نویس کاتالوگ (A1) برای %s: %s",
-                    classified.ig_user_id or classified.mid,
-                    shadow_draft,
+    try:
+        async with factory() as session:
+            for classified in classified_list:
+                reply, shadow_draft = await build_catalog_auto_reply(
+                    session,
+                    classified,
+                    fallback_text=settings.auto_reply_text,
+                    use_catalog=settings.catalog_auto_reply,
+                    ai=ai_closer,
                 )
-            dedup_key = (reply.comment_id or reply.recipient_id) if reply else ""
-            if reply and dedup_key not in replied_to:
-                replied_to.add(dedup_key)
-                scheduled = replace(reply, event_id=event_id)
-                _log.info("🤖 پاسخ خودکار زمان‌بندی شد → %s (%s)", dedup_key, scheduled.rule_id)
-                background_tasks.add_task(send_auto_reply, scheduled)
-            elif classified.kind in ("inbound_message", "comment") and dedup_key not in replied_to:
-                if classified.kind == "comment":
-                    reason = (
-                        "catalog_auto_reply=false و AUTO_REPLY_TEXT خالی"
-                        if not settings.catalog_auto_reply and not settings.auto_reply_text
-                        else (
-                            "کامنت فاقد کلیدواژه‌ی استعلام یا تطابق کاتالوگ"
-                            if not shadow_draft
-                            else "catalog_auto_reply=false (فقط پیش‌نویس A1 ساخته شد)"
-                        )
+                if shadow_draft and (classified.ig_user_id or classified.mid):
+                    _log.info(
+                        "📝 پیش‌نویس کاتالوگ (A1) برای %s: %s",
+                        classified.ig_user_id or classified.mid,
+                        shadow_draft,
                     )
-                else:
-                    reason = "AUTO_REPLY_TEXT خالی و عدم تطابق کاتالوگ"
-                _log.info(
-                    "↩️ بدون پاسخ خودکار برای %s (kind=%s reason=%s)",
-                    classified.ig_user_id or classified.mid,
-                    classified.kind,
-                    reason,
-                )
-                await record_action_log(
-                    event_id=event_id,
-                    rule_id=f"{classified.kind}_skip",
-                    channel="private_reply" if classified.kind == "comment" else "dm",
-                    account_id=classified.account_id,
-                    target_user_id=classified.ig_user_id,
-                    target_media_id=_extract_media_id(classified),
-                    comment_id=classified.mid if classified.kind == "comment" else None,
-                    message_preview=shadow_draft,
-                    status="skipped",
-                    error=reason,
-                )
-        await session.commit()
+                dedup_key = (reply.comment_id or reply.recipient_id) if reply else ""
+                if reply and dedup_key not in replied_to:
+                    replied_to.add(dedup_key)
+                    scheduled = replace(reply, event_id=event_id)
+                    _log.info("🤖 پاسخ خودکار زمان‌بندی شد → %s (%s)", dedup_key, scheduled.rule_id)
+                    background_tasks.add_task(send_auto_reply, scheduled)
+                elif (
+                    classified.kind in ("inbound_message", "comment")
+                    and dedup_key not in replied_to
+                ):
+                    if classified.kind == "comment":
+                        reason = (
+                            "catalog_auto_reply=false و AUTO_REPLY_TEXT خالی"
+                            if not settings.catalog_auto_reply and not settings.auto_reply_text
+                            else (
+                                "کامنت فاقد کلیدواژه‌ی استعلام یا تطابق کاتالوگ"
+                                if not shadow_draft
+                                else "catalog_auto_reply=false (فقط پیش‌نویس A1 ساخته شد)"
+                            )
+                        )
+                    else:
+                        reason = "AUTO_REPLY_TEXT خالی و عدم تطابق کاتالوگ"
+                    _log.info(
+                        "↩️ بدون پاسخ خودکار برای %s (kind=%s reason=%s)",
+                        classified.ig_user_id or classified.mid,
+                        classified.kind,
+                        reason,
+                    )
+                    await record_action_log(
+                        event_id=event_id,
+                        rule_id=f"{classified.kind}_skip",
+                        channel="private_reply" if classified.kind == "comment" else "dm",
+                        account_id=classified.account_id,
+                        target_user_id=classified.ig_user_id,
+                        target_media_id=_extract_media_id(classified),
+                        comment_id=classified.mid if classified.kind == "comment" else None,
+                        message_preview=shadow_draft,
+                        status="skipped",
+                        error=reason,
+                    )
+            await session.commit()
+    finally:
+        if ai_closer is not None:
+            await ai_closer.aclose()
 
     return {"status": "accepted", "event_type": event_type}
 

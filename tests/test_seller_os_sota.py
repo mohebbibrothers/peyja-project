@@ -481,3 +481,171 @@ def test_cpanel_qwen_diagnostics_and_zero_tunnel_bridge(
         assert len(srv3.requests) == 2
         assert "chat_template_kwargs" not in srv3.requests[1]["payload"]
         asyncio.run(p_compat.aclose())
+
+
+def test_sota_upgrades_png_readiness_campaigns_closer_and_trust_card(
+    isolated_seller_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """تست جامع ارتقاهای SOTA: PNG بدون Pillow، برنامه آمادگی ۰محصول، کمپین، پاسخ‌گوی AI محافظت‌شده و کارت اعتماد."""
+    import sys
+
+    import httpx
+
+    from apps.api.main import app
+    from peyja.analytics.copilot import run_seller_copilot
+    from peyja.analytics.intelligence import optimize_seller_captions, suggest_smart_campaigns
+    from peyja.commerce.trust import compute_readiness_plan
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.loop.dispatcher import ClassifiedEvent
+    from peyja.loop.reply import build_catalog_auto_reply
+    from peyja.models import AgentActionAudit, Offer, Page, Product, RawItem, Variant
+    from peyja.provider.llm import _probe_png_data_uri
+
+    # ۱) تولید PNG ۶۴×۶۴ حتی در نبود Pillow (دفع خطای زنده cPanel)
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    data_uri = _probe_png_data_uri()
+    assert data_uri.startswith("data:image/png;base64,")
+    assert len(data_uri) > 100
+
+    class _StubAI:
+        def __init__(self, reply_text: str) -> None:
+            self.reply_text = reply_text
+
+        async def chat(self, _messages: Any, **_kw: Any) -> str:
+            return self.reply_text
+
+    async def _run() -> None:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            pg = Page(username="sota_beauty", account_id="acc_sota")
+            s.add(pg)
+            await s.flush()
+            pid = pg.id
+
+            # ۲) در فروشگاه ۰محصوله نباید اکشن ساختگی «تأیید ۱ محصول» ظاهر شود
+            empty_plan = await compute_readiness_plan(s, pid)
+            assert empty_plan["stats"]["total_products"] == 0
+            assert empty_plan["upgrade_actions"][0]["id"] == "ingest_first_catalog"
+
+            # ۳) افزودن ۲ محصول (یک محصول تأییدشده و یک محصول قیمت دایرکت/تاییدنشده) + یک RawItem خام
+            p1 = Product(
+                page_id=pid,
+                title_fa="سرم نیاسینامید اوردینری",
+                canonical_key="ordinary|سرم نیاسینامید|skincare",
+                category="skincare",
+                status="confirmed",
+                attributes={"brand": "The Ordinary", "product_name": "سرم نیاسینامید"},
+            )
+            p2 = Product(
+                page_id=pid,
+                title_fa="تینت لب کاتینکا",
+                canonical_key="katinka|تینت لب|makeup",
+                category="makeup",
+                status="candidate",
+                attributes={"brand": "کاتینکا", "product_name": "تینت لب"},
+            )
+            s.add_all([p1, p2])
+            await s.flush()
+            v1 = Variant(product_id=p1.id, on_hand=10)
+            v2 = Variant(product_id=p2.id, on_hand=5)
+            s.add_all([v1, v2])
+            await s.flush()
+            s.add_all(
+                [
+                    Offer(
+                        variant_id=v1.id, price_minor=650_000, stock_state="in_stock", stale=False
+                    ),
+                    Offer(
+                        variant_id=v2.id, price_minor=None, stock_state="on_request", stale=False
+                    ),
+                    RawItem(
+                        page_id=pid,
+                        kind="media",
+                        ig_id="raw_sync_1",
+                        raw={"caption": "ماسک مو گارنیر قیمت ۴۸۰ هزار تومان"},
+                    ),
+                ]
+            )
+            await s.commit()
+
+            # ۴) کمپین‌ساز هوشمند (سقف تخفیف فروشگاه = ۵٪ پیش‌فرض) و بهینه‌ساز کپشن
+            camp = await suggest_smart_campaigns(s, pid)
+            assert camp["max_discount_pct"] == 5
+            opt_ok = await optimize_seller_captions(s, pid)
+            assert opt_ok["targets_found"] >= 1
+            assert any("تینت لب" in it["title_fa"] for it in opt_ok["items"])
+
+            # ۵) دستیار مدیر: کمپین + بهینه‌سازی کپشن + به‌روزرسانی قیمت واقعی + تأیید گروهی + تشخیص نیت LLM
+            c_camp = await run_seller_copilot(s, pid, message="طراحی کمپین تخفیف و پکیج")
+            assert c_camp["topic"] == "campaign"
+            c_cap = await run_seller_copilot(s, pid, message="بهینه‌سازی کپشن کالاهای بی‌قیمت")
+            assert c_cap["topic"] == "caption_optimize"
+            c_upd = await run_seller_copilot(
+                s,
+                pid,
+                message=f"قیمت محصول {p2.id} رو بکن ۳۲۰ هزار تومان",
+                execute_safe=True,
+            )
+            assert c_upd["topic"] == "price_update"
+            assert "۳۲۰" in c_upd["reply_fa"] or "320,000" in c_upd["reply_fa"]
+            c_bulk = await run_seller_copilot(
+                s, pid, message="کاتالوگ رو تایید کن", execute_safe=True
+            )
+            assert c_bulk["topic"] == "bulk_confirm"
+            c_dis = await run_seller_copilot(
+                s,
+                pid,
+                message="میشه یه بررسی کلی برای سود و حاشیه انجام بدی؟",
+                ai=_StubAI("finance"),
+            )
+            assert c_dis["topic"] in ("finance", "briefing")
+
+            # ۶) پاسخ‌گوی AI در دایرکت: مدل درست تأیید می‌شود، مدل متوهم قیمت به قالب قطعی برمی‌گردد
+            ev = ClassifiedEvent(
+                kind="inbound_message",
+                account_id="acc_sota",
+                ig_user_id="buyer_sota_1",
+                text="سرم نیاسینامید اوردینری چند تومنه؟",
+            )
+            r_good, _ = await build_catalog_auto_reply(
+                s,
+                ev,
+                fallback_text="پاسخ پیش‌فرض",
+                use_catalog=True,
+                ai=_StubAI(
+                    "سلام 🌸 سرم نیاسینامید اوردینری موجود است با قیمت 650,000 تومان. مایلید ثبت کنیم؟"
+                ),
+            )
+            assert r_good is not None and r_good.rule_id == "dm_catalog_ai"
+            assert "650,000" in r_good.message
+
+            r_halluc, _ = await build_catalog_auto_reply(
+                s,
+                ev,
+                fallback_text="پاسخ پیش‌فرض",
+                use_catalog=True,
+                ai=_StubAI("تخفیف ویژه فقط برای شما 120,000 تومان!"),
+            )
+            assert r_halluc is not None and r_halluc.rule_id == "dm_catalog"
+            assert "120,000" not in r_halluc.message
+            audits = (await s.execute(select(AgentActionAudit))).scalars().all()
+            assert any(
+                a.tool_name == "ai_closer_verifier" and a.verifier_verdict == "fallback"
+                for a in audits
+            )
+            await s.commit()
+
+        # ۷) مسیرهای API جدید + همگام‌سازی RawItem + کارت عمومی اعتماد
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as cli:
+            sp = await cli.post("/api/seller/catalog/sync-pending", json={"page_id": pid})
+            assert sp.status_code == 200 and sp.json()["products"] >= 1
+            cm = await cli.post("/api/seller/campaigns/suggest", json={"page_id": pid})
+            assert cm.status_code == 200 and cm.json()["ok"] is True
+            co = await cli.post("/api/seller/captions/optimize", json={"page_id": pid})
+            assert co.status_code == 200 and co.json()["ok"] is True
+            tr = await cli.get(f"/trust/{pid}")
+            assert tr.status_code == 200 and "پاسپورت اعتماد @sota_beauty" in tr.text
+
+    asyncio.run(_run())

@@ -461,6 +461,12 @@ class ExtractionPipeline:
                 or regex_price.confidence < self.settings.extract_confidence_tau
                 or len(image_paths) >= 2
                 or bool(video_transcript)
+                or (
+                    bool(image_paths)
+                    and (
+                        find_brand(caption_text) is None or find_product_name(caption_text) is None
+                    )
+                )
             )
         )
         if need_vlm:

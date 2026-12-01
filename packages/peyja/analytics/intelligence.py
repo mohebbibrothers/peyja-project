@@ -607,3 +607,171 @@ async def dispatch_sales_recovery(
         "actionable_now_toman": rec["actionable_now_toman"],
         "items": results,
     }
+
+
+async def suggest_smart_campaigns(
+    session: AsyncSession,
+    page_id: int,
+) -> dict[str, Any]:
+    """طراحی هوشمند کمپین تخفیف، حراج کالاهای بالاتر از بازار و پکیج (Bundle) با سقف سیاست فروشنده."""
+    pol = await get_or_create_seller_policy(session, page_id)
+    max_disc = min(50, max(5, int(pol.max_discount_pct or 15)))
+    bench = await benchmark_seller_catalog(session, page_id)
+    rows = await query_catalog(session, page_id=page_id, limit=40)
+    by_id = {int(r["id"]): r for r in rows}
+
+    campaigns: list[dict[str, Any]] = []
+    # ۱) کمپین تنظیم قیمت برای کالاهای بالاتر از میانهٔ بازار یا منقضی‌شده (محدود به max_discount_pct)
+    for b in bench["items"]:
+        pid = int(b["product_id"])
+        row = by_id.get(pid)
+        if not row:
+            continue
+        sp = b.get("seller_price_toman")
+        med = b.get("market_median_toman")
+        pos = b.get("market_position")
+        if sp and (pos == "overpriced" or row.get("stale")):
+            raw_pct = (
+                round(((sp - med) / sp) * 100) if (med and med < sp) else max(5, max_disc // 2)
+            )
+            disc_pct = max(5, min(max_disc, raw_pct))
+            promo_price = round((sp * (100 - disc_pct)) / 100 / 1000) * 1000
+            campaigns.append(
+                {
+                    "type": "price_alignment_flash",
+                    "product_ids": [pid],
+                    "title": f"آفر هوشمند ۴۸ساعته «{row['title_fa']}» ({disc_pct}٪ تخفیف)",
+                    "original_price_toman": int(sp),
+                    "campaign_price_toman": promo_price,
+                    "discount_pct": disc_pct,
+                    "market_median_toman": int(med) if med else None,
+                    "reason": (
+                        f"قیمت فعلی بالاتر از میانه بازار ({int(med):,} تومان)"
+                        if pos == "overpriced" and med
+                        else "تازه‌سازی پیشنهاد قدیمی و افزایش نرخ تبدیل دایرکت"
+                    ),
+                    "story_copy_fa": (
+                        f"🔥 فقط تا ۴۸ ساعت | {row['title_fa']} با {disc_pct}٪ تخفیف ویژه: "
+                        f"{promo_price:,} تومان (به‌جای {int(sp):,} تومان) · ارسال فوری با ضمانت اصالت ✨"
+                    ),
+                }
+            )
+
+    # ۲) کمپین باندل جفتی (مثلاً روتین پوستی یا میکاپ مکمل) برای افزایش سبد خرید (AOV)
+    priced_rows = [
+        r for r in rows if r.get("verified") and r.get("price_toman") and not r.get("stale")
+    ]
+    if len(priced_rows) >= 2:
+        a, b_sku = priced_rows[0], priced_rows[1]
+        sum_p = int(a["price_toman"]) + int(b_sku["price_toman"])
+        bundle_pct = min(max_disc, 10)
+        bundle_p = round((sum_p * (100 - bundle_pct)) / 100 / 1000) * 1000
+        campaigns.append(
+            {
+                "type": "smart_bundle",
+                "product_ids": [int(a["id"]), int(b_sku["id"])],
+                "title": f"پکیج دوتایی «{a['title_fa']} + {b_sku['title_fa']}» ({bundle_pct}٪ تخفیف باندل)",
+                "original_price_toman": sum_p,
+                "campaign_price_toman": bundle_p,
+                "discount_pct": bundle_pct,
+                "market_median_toman": None,
+                "reason": "افزایش میانگین ارزش سبد خرید (AOV) بدون عبور از سقف تخفیف مجاز فروشگاه",
+                "story_copy_fa": (
+                    f"💎 پکیج پیشنهادی فروشگاه: {a['title_fa']} + {b_sku['title_fa']} "
+                    f"با {bundle_pct}٪ تخفیف فقط {bundle_p:,} تومان! دایرکت عدد «۱» رو بفرست 🌸"
+                ),
+            }
+        )
+
+    return {
+        "page_id": page_id,
+        "max_discount_pct": max_disc,
+        "campaigns_count": len(campaigns),
+        "campaigns": campaigns[:6],
+    }
+
+
+async def optimize_seller_captions(
+    session: AsyncSession,
+    page_id: int,
+    *,
+    ai: Any | None = None,
+    limit: int = 5,
+) -> dict[str, Any]:
+    """تولید کپشن استاندارد Agent-Native برای محصولات «قیمت دایرکت» یا بدون قیمت صریح."""
+    bench = await benchmark_seller_catalog(session, page_id)
+    bench_map = {int(x["product_id"]): x for x in bench["items"]}
+    rows = await query_catalog(session, page_id=page_id, limit=50)
+    targets = [
+        r
+        for r in rows
+        if r.get("stock_state") == "on_request" or not r.get("price_toman") or not r.get("verified")
+    ][:limit]
+
+    rewrites: list[dict[str, Any]] = []
+    for r in targets:
+        pid = int(r["id"])
+        b_info = bench_map.get(pid, {})
+        suggested_price = r.get("price_toman") or b_info.get("market_median_toman")
+        price_line = (
+            f"💰 قیمت قطعی: {int(suggested_price):,} تومان"
+            + (
+                " (پیشنهاد بر اساس میانه بازار هم‌رده)"
+                if not r.get("price_toman") and suggested_price
+                else ""
+            )
+            if suggested_price
+            else "💰 قیمت: [لطفاً مبلغ دقیق به تومان را جایگزین کنید]"
+        )
+        brand_part = f"برند: {r['brand']} | " if r.get("brand") else ""
+        cat_part = str(r.get("category") or "beauty")
+        stock_txt = "موجود و آماده ارسال فوری" if r.get("on_hand", 1) > 0 else "تأمین سفارشی"
+        caption_fa = (
+            f"✨ {r['title_fa']}\n"
+            f"{brand_part}دسته: {cat_part} | وضعیت: {stock_txt}\n"
+            f"{price_line}\n"
+            "✅ ضمانت اصالت و پاسخ آنی در دایرکت برای ثبت سفارش!\n"
+            f"#اصل #ارسال_فوری #{cat_part}"
+        )
+        used_ai = False
+        if ai is not None and suggested_price:
+            allowed_p = int(suggested_price)
+            prompt = (
+                "این متن را به یک کپشن کوتاه، جذاب و شفاف اینستاگرام فارسی (حداکثر ۴ خط) بازنویسی کن.\n"
+                f"قانون مطلق: اگر عدد قیمت می‌نویسی فقط عدد {allowed_p:,} تومان مجاز است.\n"
+                f"داده محصول:\n{caption_fa}"
+            )
+            try:
+                cand = (
+                    await ai.chat([{"role": "user", "content": prompt}], temperature=0.3)
+                ).strip()
+                dec = verify_outgoing_reply(
+                    cand,
+                    matched_items=[],
+                    rule_id="caption_optimize",
+                    autonomy_level="A4",
+                    kill_switch=False,
+                    allowed_extra_prices={allowed_p},
+                )
+                if cand and dec.allow_send:
+                    caption_fa = cand
+                    used_ai = True
+            except Exception:
+                used_ai = False
+
+        rewrites.append(
+            {
+                "product_id": pid,
+                "title_fa": r["title_fa"],
+                "current_price_toman": r.get("price_toman"),
+                "suggested_price_toman": int(suggested_price) if suggested_price else None,
+                "optimized_caption_fa": caption_fa,
+                "used_ai": used_ai,
+            }
+        )
+
+    return {
+        "page_id": page_id,
+        "targets_found": len(rewrites),
+        "items": rewrites,
+    }

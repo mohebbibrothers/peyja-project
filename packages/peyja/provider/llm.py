@@ -26,7 +26,9 @@ import json
 import os
 import re
 import socket
+import struct
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -494,14 +496,22 @@ async def _tcp_probe(host: str, port: int, timeout: float = 2.5) -> dict[str, An
 
 
 def _probe_png_data_uri() -> str:
-    """تولید یک تصویر ۶۴×۶۴ معتبر در حافظه (سازگار با انکودر پچِ ۲۸×۲۸ مدل‌های Qwen-VL)."""
-    from io import BytesIO
+    """تولید تصویر ۶۴×۶۴ معتبر با stdlib (بدون وابستگی به Pillow و سازگار با پچ ۲۸×۲۸ Qwen-VL)."""
+    w, h = 64, 64
 
-    from PIL import Image
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
 
-    buf = BytesIO()
-    Image.new("RGB", (64, 64), (210, 80, 120)).save(buf, format="PNG")
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    row = b"\x00" + (b"\xd2\x50\x78" * w)
+    ihdr = struct.pack("!IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(row * h, level=6))
+        + _chunk(b"IEND", b"")
+    )
+    return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
 async def diagnose_llm_connectivity(

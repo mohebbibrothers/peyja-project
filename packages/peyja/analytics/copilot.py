@@ -22,7 +22,10 @@ from peyja.analytics.intelligence import (
     build_owner_briefing,
     detect_sales_recovery,
     mine_voc_insights,
+    optimize_seller_captions,
+    suggest_smart_campaigns,
 )
+from peyja.catalog_query import bulk_verify_catalog, query_catalog, review_catalog_product
 from peyja.commerce.payments import compute_seller_finance_pnl
 from peyja.commerce.trust import compute_readiness_plan
 from peyja.extract.pipeline import ExtractionPipeline
@@ -39,9 +42,17 @@ _FA_TO_EN = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "012345678
 
 
 def _detect_copilot_topic(text: str) -> str:
-    t = (text or "").strip()
+    t = (text or "").strip().translate(_FA_TO_EN)
     if any(w in t for w in ("ثبت کن", "اضافه کن", "محصول جدید", "افزودن کالا", "وارد کن")):
         return "add_product"
+    if any(w in t for w in ("تایید کن", "تأیید کن", "کاتالوگ رو تایید", "همه رو تایید")):
+        return "bulk_confirm"
+    if re.search(r"قیمت\s*(?:محصول|کالا|کد)?\s*#?\d+", t):
+        return "price_update"
+    if any(w in t for w in ("کمپین", "تخفیف", "حراج", "باندل", "پکیج", "جشنواره")):
+        return "campaign"
+    if any(w in t for w in ("کپشن", "بازنویسی", "متن پست", "بهینه کن")):
+        return "caption_optimize"
     if any(w in t for w in ("رقیب", "بازار", "گرون", "ارزون", "مقایسه قیمت", "قیمت دایرکت")):
         return "pricing"
     if any(w in t for w in ("از دست رفته", "پیگیری", "دایرکت", "ریزش", "بازیابی", "منتظر")):
@@ -53,6 +64,41 @@ def _detect_copilot_topic(text: str) -> str:
     if any(w in t for w in ("مشتری", "سوال", "شکایت", "ناموجود", "صدای مشتری", "voc")):
         return "voc"
     return "briefing"
+
+
+_VALID_TOPICS = frozenset(
+    {
+        "add_product",
+        "bulk_confirm",
+        "price_update",
+        "campaign",
+        "caption_optimize",
+        "pricing",
+        "recovery",
+        "finance",
+        "readiness",
+        "voc",
+        "briefing",
+    }
+)
+
+
+async def _disambiguate_topic_llm(ai: Any, text: str) -> str | None:
+    """تشخیص هوشمند نیت در پرسش‌های مبهم وقتی کلیدواژه مستقیم نبود (فقط برچسب معتبر برمی‌گرداند)."""
+    prompt = (
+        "نیت مدیرفروشگاه از پیام زیر کدام است؟ فقط یکی از این کلمات انگلیسی را بنویس:\n"
+        "add_product | bulk_confirm | price_update | campaign | caption_optimize | "
+        "pricing | recovery | finance | readiness | voc | briefing\n\n"
+        f"پیام: {text[:250]}"
+    )
+    try:
+        out = (await ai.chat([{"role": "user", "content": prompt}], temperature=0)).strip().lower()
+        for tok in re.split(r"[\s,.:;|]+", out):
+            if tok in _VALID_TOPICS:
+                return tok
+    except Exception:
+        return None
+    return None
 
 
 def _extract_large_ints(text: str) -> set[int]:
@@ -101,6 +147,10 @@ async def run_seller_copilot(
     """اجرای دستیار هوشمند مدیرفروشگاه روی داده‌های واقعی و زندهٔ کسب‌وکار."""
     clean_msg, inj_detected = sanitize_untrusted_text(message)
     topic = _detect_copilot_topic(clean_msg)
+    if topic == "briefing" and ai is not None and not inj_detected and len(clean_msg) > 10:
+        llm_topic = await _disambiguate_topic_llm(ai, clean_msg)
+        if llm_topic:
+            topic = llm_topic
     pol = await get_or_create_seller_policy(session, page_id)
 
     facts: dict[str, Any] = {
@@ -153,6 +203,126 @@ async def run_seller_copilot(
                         "payload": {"page_id": page_id, "items_text": clean_msg},
                     }
                 )
+    elif topic == "bulk_confirm":
+        if execute_safe:
+            all_rows = await query_catalog(
+                session, page_id=page_id, include_rejected=False, limit=100
+            )
+            decisions = [
+                {
+                    "product_id": int(r["id"]),
+                    "action": "confirm",
+                    "price_toman": int(r["price_toman"]),
+                }
+                for r in all_rows
+                if not r.get("verified") and r.get("price_toman")
+            ]
+            b_res = await bulk_verify_catalog(
+                session,
+                page_id,
+                decisions,
+                reviewer="copilot_bulk",
+            )
+            facts["bulk_confirm"] = b_res
+            answer_lines.append(
+                f"{b_res['updated_count']} کالای قیمت‌دار از صف تأیید نهایی شد "
+                f"(تعداد ردشده/خارج از صف: {len(b_res['skipped_ids'])})."
+            )
+        else:
+            plan = await compute_readiness_plan(session, page_id)
+            facts["readiness_plan"] = plan
+            answer_lines.append(
+                "برای تأیید گروهی تمام کالاهای قیمت‌دار در صف انتظار، دکمه اقدام زیر را بزنید یا "
+                "execute_safe=true بفرستید."
+            )
+            actions.append(
+                {
+                    "label": "تأیید گروهی کالاهای قیمت‌دار",
+                    "endpoint": "/api/seller/catalog/bulk-verify",
+                    "method": "POST",
+                    "payload": {"page_id": page_id, "decisions": []},
+                }
+            )
+    elif topic == "price_update":
+        norm_q = clean_msg.translate(_FA_TO_EN)
+        pid_m = re.search(r"(?:محصول|کالا|کد)\s*#?(\d+)", norm_q)
+        pid_val = int(pid_m.group(1)) if pid_m else None
+        price_sig = ExtractionPipeline.extract_signals_fa(clean_msg).get("price_toman")
+        facts["requested_product_id"] = pid_val
+        facts["parsed_price_toman"] = price_sig
+        if execute_safe and pid_val and price_sig:
+            upd = await review_catalog_product(
+                session,
+                pid_val,
+                action="confirm",
+                price_toman=int(price_sig),
+                reviewer="copilot_price",
+            )
+            facts["update_result"] = upd
+            if upd is not None:
+                answer_lines.append(
+                    f"قیمت محصول #{pid_val} با موفقیت به {int(price_sig):,} تومان تغییر یافت و تأیید شد."
+                )
+            else:
+                answer_lines.append(f"محصول #{pid_val} در کاتالوگ این فروشگاه یافت نشد.")
+        elif pid_val and price_sig:
+            answer_lines.append(
+                f"پیش‌نویس تغییر قیمت محصول #{pid_val} به {int(price_sig):,} تومان آماده شد؛ برای اعمال قطعی تأیید کنید."
+            )
+            actions.append(
+                {
+                    "label": f"تغییر قیمت #{pid_val} به {int(price_sig):,} تومان",
+                    "endpoint": f"/api/catalog/products/{pid_val}/review",
+                    "method": "POST",
+                    "payload": {"action": "confirm", "price_toman": int(price_sig)},
+                }
+            )
+        else:
+            answer_lines.append(
+                "لطفاً شماره محصول و مبلغ دقیق به تومان را مشخص کنید (مثلاً: قیمت محصول ۵ را بکن ۴۵۰ هزار تومان)."
+            )
+    elif topic == "campaign":
+        camp = await suggest_smart_campaigns(session, page_id)
+        facts["campaigns"] = camp
+        if camp["campaigns"]:
+            answer_lines.append(
+                f"{camp['campaigns_count']} کمپین هوشمند با سقف تخفیف مجاز فروشگاه ({camp['max_discount_pct']}٪) طراحی شد:"
+            )
+            for c in camp["campaigns"][:3]:
+                answer_lines.append(
+                    f"• {c['title']} — قیمت کمپین: {c['campaign_price_toman']:,} تومان ({c['reason']})"
+                )
+        else:
+            answer_lines.append(
+                "در حال حاضر محصول قیمت‌دار کافی برای طراحی کمپین خودکار وجود ندارد؛ ابتدا کاتالوگ را همگام‌سازی کنید."
+            )
+        actions.append(
+            {
+                "label": "باز کردن کمپین‌ساز هوشمند",
+                "endpoint": "/api/seller/campaigns/suggest",
+                "method": "POST",
+                "payload": {"page_id": page_id},
+            }
+        )
+    elif topic == "caption_optimize":
+        opt = await optimize_seller_captions(session, page_id, ai=ai)
+        facts["caption_optimizations"] = opt
+        if opt["items"]:
+            answer_lines.append(
+                f"برای {opt['targets_found']} محصول بدون قیمت صریح/تاییدنشده کپشن استاندارد Agent-Native تولید شد:"
+            )
+            for it in opt["items"][:2]:
+                answer_lines.append(f"• {it['title_fa']}:\n{it['optimized_caption_fa']}")
+        else:
+            answer_lines.append("همه محصولات کاتالوگ دارای قیمت صریح و تایید‌شده هستند.")
+        actions.append(
+            {
+                "label": "بهینه‌سازی کامل کپشن‌ها",
+                "endpoint": "/api/seller/captions/optimize",
+                "method": "POST",
+                "payload": {"page_id": page_id},
+            }
+        )
     elif topic == "pricing":
         bench = await benchmark_seller_catalog(session, page_id)
         sm = bench["summary"]
@@ -274,13 +444,14 @@ async def run_seller_copilot(
         except Exception:
             used_llm = False
 
+    is_write_topic = topic in ("add_product", "bulk_confirm", "price_update")
     audit = await record_agent_audit(
         session,
         page_id=page_id,
         agent_name="SellerBusinessCopilot",
         tool_name=f"copilot_{topic}",
-        permission_tier="P1" if topic == "add_product" else "P0",
-        effect="write" if topic == "add_product" else "read",
+        permission_tier="P1" if is_write_topic else "P0",
+        effect="write" if is_write_topic else "read",
         verifier_verdict="blocked" if inj_detected else "pass",
         verifier_reason="prompt_injection_filtered" if inj_detected else "facts_grounded",
         payload={

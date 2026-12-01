@@ -551,6 +551,25 @@ async def _doctor(vlm_only: bool = False, base_url: str = "", model: str = "") -
     except Exception as e:
         checks.append(("دیتابیس", False, str(e)[:80]))
 
+    import importlib.util as _imp_util
+
+    missing_pkgs = [
+        pkg_label
+        for mod_name, pkg_label in (("PIL", "pillow"), ("a2wsgi", "a2wsgi"), ("httpx", "httpx"))
+        if _imp_util.find_spec(mod_name) is None
+    ]
+    checks.append(
+        (
+            "وابستگی‌های پایتون (VLM/ASGI)",
+            not missing_pkgs,
+            (
+                "کامل (pillow, a2wsgi, httpx نصب هستند)"
+                if not missing_pkgs
+                else f"نصب‌نشده در virtualenv: {', '.join(missing_pkgs)} ← اجرا کنید: pip install -q -e ."
+            ),
+        )
+    )
+
     if settings.boxapi_data_token:
         from peyja.provider.boxapi_data import BoxApiDataProvider
 

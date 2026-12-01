@@ -39,8 +39,10 @@ git checkout -- passenger_wsgi.py
 pip install -e .
 # (جایگزین بدون ترمینال: دکمه‌ی «Run Pip Install» با requirements.txt)
 
-# ۵) معاینه
-python -m apps.cli.main doctor
+# ۵) بررسی کامل پس از هر git pull روی cPanel (یک‌بار پس از افزودن وابستگی‌ها مثل Pillow، pip install -e . را هم بزنید)
+pip install -q -e .
+bash scripts/peyja.sh doctor
+bash scripts/peyja.sh vlm-probe --chat-test --vision-test
 ```
 
 ## گام ۳ — راه‌اندازی و آزمون

@@ -223,6 +223,71 @@ async def _maybe_record_gap(
         )
 
 
+async def _compose_ai_sales_reply(
+    ai: Any,
+    *,
+    buyer_text: str,
+    matched_items: list[dict[str, Any]],
+    policy_obj: Any | None,
+    is_comment: bool = False,
+) -> str | None:
+    """تولید پاسخ فروش مشاوره‌ای با Qwen/VLM کاملاً محدود به کاتالوگ تأییدشده (کنترل‌شده با Verifier)."""
+    import json
+
+    from peyja.runtime.verifier import redact_pii
+
+    safe_buyer, _ = redact_pii(buyer_text)
+    verified_catalog = [
+        {
+            "title_fa": m.get("title_fa") or m.get("product_name"),
+            "brand": m.get("brand"),
+            "price_toman": int(m["price_toman"]) if m.get("price_toman") else None,
+            "verified": bool(m.get("verified")) and not bool(m.get("stale")),
+            "on_hand": m.get("on_hand"),
+            "stock_state": m.get("stock_state"),
+        }
+        for m in matched_items[:4]
+    ]
+    pol_ctx: dict[str, Any] = {}
+    if policy_obj is not None:
+        pol_ctx = {
+            "shipping_tehran_toman": getattr(policy_obj, "shipping_tehran_toman", None),
+            "shipping_other_toman": getattr(policy_obj, "shipping_other_toman", None),
+            "free_shipping_threshold_toman": getattr(
+                policy_obj, "free_shipping_threshold_toman", None
+            ),
+            "return_window_days": getattr(policy_obj, "return_window_days", None),
+            "authenticity_claim_fa": getattr(policy_obj, "authenticity_claim_fa", None),
+        }
+    context_json = json.dumps(
+        {"catalog_hits": verified_catalog, "store_policy": pol_ctx},
+        ensure_ascii=False,
+    )
+    tone = (
+        "پاسخ کوتاه کامنت دایرکتی (حداکثر ۲ خط)"
+        if is_comment
+        else "پاسخ دایرکت فروشنده حرفه‌ای (حداکثر ۳ خط)"
+    )
+    prompt = (
+        f"تو مشاور فروش مودب و دقیق این آنلاین‌شاپ هستی ({tone}).\n"
+        "قانون سخت و غیرقابل‌تخطی:\n"
+        "۱) هرگز قیمتی را که در JSON زیر verified=true و price_toman مشخص ندارد اعلام نکن.\n"
+        "۲) هیچ عدد/تخفیف/هزینه ارسالی خارج از JSON نساز.\n"
+        "۳) اگر قیمت نامشخص بود بگو منتظر تأیید فروشنده است.\n"
+        "۴) پاسخ محترمانه، گرم، فارسی و آماده ارسال با یک دعوت ملایم به ثبت سفارش باشد.\n\n"
+        f"داده‌های قطعی فروشگاه:\n{context_json}\n\n"
+        f"پیام مشتری:\n{safe_buyer}"
+    )
+    try:
+        out = await ai.chat([{"role": "user", "content": prompt}], temperature=0.2)
+    except Exception:
+        return None
+    cleaned = (out or "").strip()
+    if not cleaned or len(cleaned) > 480:
+        return None
+    return cleaned
+
+
 async def build_catalog_auto_reply(
     session: Any,
     ev: ClassifiedEvent,
@@ -231,6 +296,7 @@ async def build_catalog_auto_reply(
     use_catalog: bool = False,
     state: WindowState = WindowState.OPEN_24H,
     human_agent_tag: bool = False,
+    ai: Any | None = None,
 ) -> tuple[AutoReply | None, str | None]:
     """تولید پاسخ مدرک‌محور از کاتالوگ (DM + private_reply) با Verifier، نردبان A0-A4 و ضد-تزریق."""
     from peyja.runtime.verifier import (
@@ -401,6 +467,45 @@ async def build_catalog_auto_reply(
     if not final_text:
         return None, draft_text
     rule_dm = "dm_catalog" if (use_catalog and draft_text) else "dm_fallback"
+    used_ai_closer = False
+    if (
+        ai is not None
+        and use_catalog
+        and not inj_detected
+        and (matched_items or (policy_obj is not None and allowed_extra_prices))
+    ):
+        ai_candidate = await _compose_ai_sales_reply(
+            ai,
+            buyer_text=clean_text,
+            matched_items=matched_items,
+            policy_obj=policy_obj,
+            is_comment=False,
+        )
+        if ai_candidate:
+            ai_dec = verify_outgoing_reply(
+                ai_candidate,
+                matched_items=matched_items,
+                rule_id=f"{rule_dm}_ai",
+                autonomy_level=autonomy_level,
+                kill_switch=kill_switch,
+                allowed_extra_prices=allowed_extra_prices,
+            )
+            if ai_dec.allow_send:
+                final_text = ai_candidate
+                rule_dm = f"{rule_dm}_ai"
+                used_ai_closer = True
+            elif session is not None:
+                await record_agent_audit(
+                    session,
+                    page_id=page_id,
+                    agent_name="sales",
+                    tool_name="ai_closer_verifier",
+                    permission_tier="P1",
+                    effect="read",
+                    verifier_verdict="fallback",
+                    verifier_reason=f"پاسخ مدل مسدود و به قالب قطعی برگشت: {ai_dec.reason}",
+                    payload={"ai_preview": ai_candidate[:200]},
+                )
     dec = verify_outgoing_reply(
         final_text,
         matched_items=matched_items,
@@ -418,8 +523,12 @@ async def build_catalog_auto_reply(
             permission_tier="P1",
             effect="write",
             verifier_verdict=dec.verdict,
-            verifier_reason=dec.reason,
-            payload={"recipient_id": ev.ig_user_id, "rule_id": rule_dm},
+            verifier_reason=("ai_closer_grounded" if used_ai_closer else dec.reason),
+            payload={
+                "recipient_id": ev.ig_user_id,
+                "rule_id": rule_dm,
+                "used_ai": used_ai_closer,
+            },
         )
     if not dec.allow_send:
         return None, draft_text or final_text
