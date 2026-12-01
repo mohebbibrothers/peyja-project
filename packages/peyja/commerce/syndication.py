@@ -220,7 +220,13 @@ def render_marketplace_html(data: dict[str, Any]) -> str:
         )
     cards_html = (
         "\n".join(cards)
-        or '<p class="meta">هنوز کالای تأییدشده در ویترین عمومی منتشر نشده است.</p>'
+        or '<div class="card" style="grid-column:1/-1;text-align:center;padding:1.5rem">'
+        '<h3 style="margin-top:0">هنوز کالای تأییدشده در ویترین عمومی منتشر نشده است</h3>'
+        '<p class="meta">فروشندگان می‌توانند کالاها را از صفحه اینستاگرام یا در ۲ دقیقه با ویس/عکس/متن ثبت و تأیید کنند:</p>'
+        '<div style="display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap;margin-top:.6rem">'
+        '<a class="btn" style="text-decoration:none" href="/dashboard">🎙️ ورود سریع به داشبورد فروشنده</a>'
+        '<a class="btn" style="background:#334155;text-decoration:none" href="/catalog">🛍️ کنسول تأیید /catalog</a>'
+        "</div></div>"
     )
     return f"""<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

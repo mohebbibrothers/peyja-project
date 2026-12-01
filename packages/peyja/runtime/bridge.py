@@ -67,8 +67,10 @@ async def fetch_pending_bridge_jobs(
             .all()
         )
         media_entries = []
+        seen_paths: set[str] = set()
         for mf in mfs[:12]:
             p = Path(mf.local_path)
+            seen_paths.add(str(p))
             media_entries.append(
                 {
                     "id": mf.id,
@@ -78,6 +80,28 @@ async def fetch_pending_bridge_jobs(
                     "ext": p.suffix.lower(),
                 }
             )
+        # افزودن فریم‌های پیش‌استخراج‌شده ویدیو از data/video_cache/raw_{id}/frames
+        cache_dir = Path(get_settings().media_dir).parent / "video_cache" / f"raw_{item.id}"
+        frames_dir = cache_dir / "frames"
+        if frames_dir.is_dir():
+            for fp in sorted(frames_dir.iterdir()):
+                if (
+                    fp.is_file()
+                    and fp.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                    and str(fp) not in seen_paths
+                    and len(media_entries) < 16
+                ):
+                    seen_paths.add(str(fp))
+                    media_entries.append(
+                        {
+                            "id": None,
+                            "local_path": str(fp),
+                            "url_original": None,
+                            "exists": True,
+                            "ext": fp.suffix.lower(),
+                            "source": "video_cache_frame",
+                        }
+                    )
         jobs.append(
             {
                 "raw_item_id": item.id,

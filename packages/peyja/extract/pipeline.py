@@ -332,7 +332,9 @@ _IN_STOCK_RE = re.compile(
     r"(?<![A-Za-z\u0600-\u06ff])موجود(?:ه|ن|ند|است|شد|یم|ین)?(?![A-Za-z\u0600-\u06ff])|"
     r"شارژ\s*شد|محصولات[^\n]{0,24}✅"
 )
-_OUT_OF_STOCK_RE = re.compile(r"(?:ناموجود|اتمام\s*موجودی|تمام\s*شد)")
+_OUT_OF_STOCK_RE = re.compile(
+    r"(?<!قبل\sاز\s)(?<!تا\s)(?:ناموجود(?!\s*(?:نشه|نشود))|اتمام\s*موجودی|تمام\s*شد)"
+)
 _EXPLICIT_PRICE_ON_REQUEST_RE = re.compile(
     r"توافقی|تماس\s*بگیر|قیمت[^.\n]{0,28}(?:دایرکت|پیوی|پیام)|"
     r"(?:دایرکت|پیوی|کامنت)[^.\n]{0,28}قیمت|(?:کلمه|واژه).{0,24}کامنت\s*کن"
@@ -346,12 +348,12 @@ def _infer_stock_state(
     on_request: bool,
     vlm_stock: str | None = None,
 ) -> str:
-    """استنباط وضعیت موجودی: قیمت ← ناموجود ← استعلام قیمت ← موجود صریح (حتی کنار ایموجی ✅) ← سفارشی."""
-    if has_price:
-        return "in_stock"
+    """استنباط وضعیت موجودی: ناموجود صریح ← قیمت ← استعلام قیمت ← موجود صریح ← VLM."""
     folded_cap = _fold_fa((caption_text or "").replace("\u200c", " "))
     if _OUT_OF_STOCK_RE.search(folded_cap):
         return "out_of_stock"
+    if has_price:
+        return "in_stock"
     if _EXPLICIT_PRICE_ON_REQUEST_RE.search(folded_cap):
         return "on_request"
     if _IN_STOCK_RE.search(folded_cap):
@@ -506,7 +508,17 @@ class ExtractionPipeline:
                 or (
                     bool(image_paths)
                     and (
-                        find_brand(caption_text) is None or find_product_name(caption_text) is None
+                        find_brand(caption_text) is None
+                        or find_product_name(caption_text) is None
+                        or (
+                            not (signals.sizes or signals.shades)
+                            and bool(
+                                re.search(
+                                    r"داخل\s*(?:تصویر|عکس)|توی\s*(?:عکس|ویدیو)|روی\s*جعبه|رنگبندی|شماره|شید|حجم",
+                                    caption_text,
+                                )
+                            )
+                        )
                     )
                 )
             )
@@ -1159,7 +1171,7 @@ class ExtractionPipeline:
         return imgs
 
     async def _collect_multimodal_inputs(self, raw_item_id: int) -> tuple[list[Path], str | None]:
-        """جمع‌آوری و نمونه‌برداری یکنواخت تا ۸ اسلاید کاروسل + فریم تغییر صحنه و ASR ویدیو."""
+        """جمع‌آوری و نمونه‌برداری یکنواخت اسلایدهای کاروسل + فریم تغییر صحنه/کش آماده و ASR ویدیو."""
         rows = (
             (
                 await self.session.execute(
@@ -1187,17 +1199,45 @@ class ExtractionPipeline:
             except OSError:
                 continue
 
+        # فریم‌ها و صدای پیش‌استخراج‌شده در data/video_cache/raw_{id}/ (کارا حتی بدون ffmpeg روی سرور)
+        cache_dir = Path(self.settings.media_dir).parent / "video_cache" / f"raw_{raw_item_id}"
+        cached_frames_dir = cache_dir / "frames"
+        if cached_frames_dir.is_dir():
+            for fp in sorted(cached_frames_dir.iterdir()):
+                if (
+                    fp.is_file()
+                    and fp.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                    and fp not in img_candidates
+                ):
+                    img_candidates.append(fp)
+
         transcript_parts: list[str] = []
+        asr_url, asr_key = self.settings.effective_asr_url_and_key()
+        cached_audio_dir = cache_dir / "audio"
+        if cached_audio_dir.is_dir() and asr_url:
+            from peyja.ingest.video import transcribe_video_audio
+
+            for ap in sorted(cached_audio_dir.iterdir()):
+                if ap.is_file() and ap.suffix.lower() in {".wav", ".mp3", ".m4a", ".ogg", ".opus"}:
+                    tr = await transcribe_video_audio(
+                        ap,
+                        base_url=asr_url,
+                        api_key=asr_key,
+                        model=self.settings.asr_model,
+                    )
+                    if tr:
+                        transcript_parts.append(str(tr))
+
         if vid_candidates:
             from peyja.ingest.video import process_video_item
 
-            asr_url, asr_key = self.settings.effective_asr_url_and_key()
             for vp in vid_candidates[:2]:
+                # اگر فریم‌های کش‌شده قبلاً بارگذاری شده‌اند، فقط زمانی از ffmpeg کمک می‌گیریم که هنوز فریمی نداریم یا رونوشت نداریم
                 vres = await process_video_item(
                     vp,
                     vp.parent / f"{vp.stem}_frames",
                     max_frames=8,
-                    asr_base_url=asr_url,
+                    asr_base_url=("" if transcript_parts else asr_url),
                     asr_api_key=asr_key,
                     asr_model=self.settings.asr_model,
                 )
@@ -1345,9 +1385,20 @@ def has_explicit_shop_cue(caption: str) -> bool:
     return bool(_SHOP_ORDER_CUE_RE.search(folded))
 
 
+def _mask_lip_care_modifiers(folded_text: str) -> str:
+    """«نرم کننده لب»، «آبرسانی لب» و «لیپ بالم» مربوط به لب (آرایشی) هستند، نه مراقبت مو/پوست صورت."""
+    t = re.sub(r"نرم\s*کننده\s*(?:ی\s*)?لب", "بالم لب", folded_text)
+    t = re.sub(r"ابرسان(?:ی)?\s*(?:ی\s*)?لب", "بالم لب", t)
+    t = re.sub(
+        r"لب(?:\s*ها|\s*ات|\s*تان|اتون|تون)?(?:\s*[و‌ ]?\s*)?رو?\s*ابرسان(?:ی)?", "بالم لب", t
+    )
+    t = re.sub(r"لیپ\s*بالم", "بالم لب", t)
+    return t
+
+
 def count_category_signals(text: str) -> tuple[Counter[str], int]:
     """شمارش غیرهمپوشانِ سیگنال‌های دسته و تعداد اصطلاحات مشخصِ کالا (ضدِ دوبارشماریِ «آرایش/آرایشی»)."""
-    folded = _fold_fa((text or "").replace("\u200c", " "))
+    folded = _mask_lip_care_modifiers(_fold_fa((text or "").replace("\u200c", " ")))
     all_terms = sorted(
         [(k, v, True) for k, v in CATEGORY_MAP.items()]
         + [(k, v, False) for k, v in CATEGORY_FAMILY.items()],
@@ -1391,7 +1442,7 @@ def count_category_signals(text: str) -> tuple[Counter[str], int]:
 
 def count_specific_category_signals(text: str) -> Counter[str]:
     """شمارش غیرهمپوشان فقط برای واژگان صریح کاتالوگی (`CATEGORY_MAP` بدون خانواده‌های عمومی)."""
-    folded = _fold_fa((text or "").replace("\u200c", " "))
+    folded = _mask_lip_care_modifiers(_fold_fa((text or "").replace("\u200c", " ")))
     all_terms = sorted(CATEGORY_MAP.items(), key=lambda x: -len(x[0]))
     occupied = [False] * len(folded)
     counts: Counter[str] = Counter()
@@ -1955,15 +2006,20 @@ def hybrid_fuse_dict(
     o_price = offline_pred.get("price_toman")
     o_conf = float(offline_pred.get("confidence") or 0.0)
     price = o_price if (o_price and o_conf >= 0.8) else (vlm_pred.get("price_toman") or o_price)
-    stock = (
-        offline_pred.get("stock_state")
-        if offline_pred.get("stock_state") == "on_request"
-        else (
-            "in_stock"
-            if price
-            else (vlm_pred.get("stock_state") or offline_pred.get("stock_state") or "unknown")
-        )
-    )
+    o_stock = str(offline_pred.get("stock_state") or "unknown")
+    v_stock = str(vlm_pred.get("stock_state") or "unknown")
+    if o_stock == "out_of_stock" or v_stock == "out_of_stock":
+        stock = "out_of_stock"
+    elif o_stock == "on_request":
+        stock = "on_request"
+    elif price:
+        stock = "in_stock"
+    elif v_stock != "unknown":
+        stock = v_stock
+    elif o_stock != "unknown":
+        stock = o_stock
+    else:
+        stock = "unknown"
     v_prods_real = [
         p
         for p in (vlm_pred.get("products") or [])
@@ -2132,7 +2188,8 @@ def _merge_price(
 
 
 def _derive_title(caption: str, max_len: int = 80) -> str:
-    first_line = (caption.split("\n")[0] or "").strip()
+    cleaned = re.sub(r"[\u2066-\u2069\u200e\u200f]", "", caption or "")
+    first_line = (cleaned.split("\n")[0] or "").strip()
     first_line = re.sub(r"[#@].*?$", "", first_line).strip()
     return (first_line or "محصول بدون عنوان")[:max_len]
 
@@ -2304,12 +2361,12 @@ def _guess_category(text: str) -> str | None:
     if is_non_product_post(text):
         return None
     body = re.sub(r"#\S+", " ", text or "")
-    folded_body = _fold_fa(body.replace("\u200c", " "))
+    folded_body = _mask_lip_care_modifiers(_fold_fa(body.replace("\u200c", " ")))
     for fa, en in sorted(CATEGORY_MAP.items(), key=lambda kv: -len(kv[0])):
         if _key_hits(folded_body, _fold_fa(fa)):
             return en
     body_counts, _ = count_category_signals(body)
-    folded_full = _fold_fa((text or "").replace("\u200c", " "))
+    folded_full = _mask_lip_care_modifiers(_fold_fa((text or "").replace("\u200c", " ")))
     if not body_counts:
         for fa, en in sorted(CATEGORY_MAP.items(), key=lambda kv: -len(kv[0])):
             if _key_hits(folded_full, _fold_fa(fa)):

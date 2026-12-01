@@ -2283,7 +2283,17 @@ def bridge_worker_cmd(
             pipe = ExtractionPipeline(session=None, ai=qwen)  # type: ignore[arg-type]
             for job in jobs:
                 try:
-                    vlm = await pipe._vlm_extract_raw(str(job.get("caption") or ""))
+                    img_paths = [
+                        Path(m["local_path"])
+                        for m in (job.get("media") or [])
+                        if m.get("exists")
+                        and str(m.get("ext") or "").lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                        and Path(str(m.get("local_path") or "")).is_file()
+                    ][:16]
+                    vlm = await pipe._vlm_extract_raw(
+                        str(job.get("caption") or ""),
+                        image_paths=img_paths or None,
+                    )
                     if vlm is None:
                         failed += 1
                         continue

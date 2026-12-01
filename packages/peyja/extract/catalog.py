@@ -118,6 +118,39 @@ BRANDS: list[str] = [
     "bounce curl",
     "dr morning",
     "dr.morning",
+    "شارلوت تیلبری",
+    "ایوسن لورن",
+    "ایو سن لورن",
+    "ysl",
+    "هدی بیوتی",
+    "هدی موجی",
+    "ریموکو",
+    "آرتسکین",
+    "دودوگرل",
+    "مینی کویین",
+    "یانگمی",
+    "پاتریک تا",
+    "اورگلس",
+    "رر بیوتی",
+    "کایالی",
+    "آی پرایم",
+    "دیپ سنس",
+    "سان سیف",
+    "ژنوبایوتیک",
+    "آیسول",
+    "ویتالایر",
+    "charlotte tilbury",
+    "huda beauty",
+    "rare beauty",
+    "patrick ta",
+    "hourglass",
+    "kayali",
+    "dodo girl",
+    "miniqueen",
+    "deep sense",
+    "sunsafe",
+    "vitalayer",
+    "iprime",
 ]
 
 # نگاشت هم‌ارزِ دوخطی (لاتین/املایی → نام فارسیِ کاتالوگ) — هم برای یکتاسازی کاتالوگ، هم ارزیابی
@@ -187,6 +220,20 @@ BRAND_ALIASES: dict[str, str] = {
     "bounce curl": "باونس کرل",
     "dr morning": "دکتر مورنینگ",
     "dr.morning": "دکتر مورنینگ",
+    "charlotte tilbury": "شارلوت تیلبری",
+    "ایو سن لورن": "ایوسن لورن",
+    "ysl": "ایوسن لورن",
+    "huda beauty": "هدی بیوتی",
+    "rare beauty": "رر بیوتی",
+    "patrick ta": "پاتریک تا",
+    "hourglass": "اورگلس",
+    "kayali": "کایالی",
+    "dodo girl": "دودوگرل",
+    "miniqueen": "مینی کویین",
+    "deep sense": "دیپ سنس",
+    "sunsafe": "سان سیف",
+    "vitalayer": "ویتالایر",
+    "iprime": "آی پرایم",
 }
 
 
@@ -335,6 +382,10 @@ PRODUCT_TERMS: list[str] = [
     "اتو مسافرتی",
     "اتو مو",
     "اتومو",
+    "مینی سشوار",
+    "سشوار استایلر",
+    "سشوار",
+    "نرم کننده لب",
     "نرم کننده",
     "ماسک مو",
     "روغن مو",
@@ -343,18 +394,23 @@ PRODUCT_TERMS: list[str] = [
     "شامپو بدن",
     "شامپو",
     "کرم پودر",
+    "کوشن",
     "بی بی کرم",
     "سی سی کرم",
     "bb کرم",
     "cc کرم",
     "کرم پوشش دهنده",
     "ریمل",
+    "برانزر",
+    "پالت صورت",
+    "پالت رژگونه",
     "رژگونه",
     "رژ گونه",
     "رژلب کرمی",
     "رژ لب کرمی",
     "رژ لب جامد",
     "رژ لب مایع",
+    "رژ لب خیس",
     "رژ مایع",
     "رژمایع",
     "رژ لب",
@@ -363,6 +419,7 @@ PRODUCT_TERMS: list[str] = [
     "تینت لب",
     "تینت",
     "مداد لب",
+    "اسپری فیکس",
     "پودر فیکس",
     "بالم پودری",
     "برق لب پاپیونی",
@@ -376,9 +433,13 @@ PRODUCT_TERMS: list[str] = [
     "لنز رنگی",
     "لنز چشم",
     "لنزچشم",
+    "سایه ابرو",
     "پالت سایه",
     "سایه چشم",
     "سایه",
+    "پد قارچی",
+    "پد ارایشی",
+    "بیوتی بلندر",
     "کانسیلر",
     "فوندیشن",
     "پنکیک",
@@ -448,18 +509,23 @@ TERM_CATEGORY: dict[str, str] = {
     "سرم هیالورونات": "skincare",
     "سرم": "skincare",
     "کرم پودر": "makeup",
+    "کوشن": "makeup",
     "بی بی کرم": "makeup",
     "سی سی کرم": "makeup",
     "bb کرم": "makeup",
     "cc کرم": "makeup",
     "کرم پوشش دهنده": "makeup",
     "ریمل": "makeup",
+    "برانزر": "makeup",
+    "پالت صورت": "makeup",
+    "پالت رژگونه": "makeup",
     "رژگونه": "makeup",
     "رژ گونه": "makeup",
     "رژلب کرمی": "makeup",
     "رژ لب کرمی": "makeup",
     "رژ لب جامد": "makeup",
     "رژ لب مایع": "makeup",
+    "رژ لب خیس": "makeup",
     "رژ مایع": "makeup",
     "رژمایع": "makeup",
     "رژ لب": "makeup",
@@ -468,10 +534,12 @@ TERM_CATEGORY: dict[str, str] = {
     "تینت هویج": "makeup",
     "تینت": "makeup",
     "مداد لب": "makeup",
+    "اسپری فیکس": "makeup",
     "پودر فیکس": "makeup",
     "بالم پودری": "makeup",
     "برق لب پاپیونی": "makeup",
     "برق لب": "makeup",
+    "نرم کننده لب": "makeup",
     "لیپ گلس": "makeup",
     "لیپگلس": "makeup",
     "لیپ گلاس": "makeup",
@@ -481,9 +549,13 @@ TERM_CATEGORY: dict[str, str] = {
     "لنز رنگی": "makeup",
     "لنز چشم": "makeup",
     "لنزچشم": "makeup",
+    "سایه ابرو": "makeup",
     "پالت سایه": "makeup",
     "سایه چشم": "makeup",
     "سایه": "makeup",
+    "پد قارچی": "makeup",
+    "پد ارایشی": "makeup",
+    "بیوتی بلندر": "makeup",
     "کانسیلر": "makeup",
     "فوندیشن": "makeup",
     "پنکیک": "makeup",
@@ -526,6 +598,9 @@ TERM_CATEGORY: dict[str, str] = {
     "اتو مسافرتی": "haircare",
     "اتو مو": "haircare",
     "اتومو": "haircare",
+    "مینی سشوار": "haircare",
+    "سشوار استایلر": "haircare",
+    "سشوار": "haircare",
     "حالت دهنده": "haircare",
     "ادوپرفیوم": "perfume",
     "ادکلن": "perfume",
@@ -564,6 +639,7 @@ CATEGORY_WORDS = {
     "پرایمر",
     "امپول",
     "نرم کننده",
+    "سشوار",
     "برس",
     *BENEFIT_TERMS,
 }
@@ -658,6 +734,7 @@ _BRAND_RETURN_ALIAS: dict[str, str] = {
     "griffin": "گریفین",
     "sardel paris": "Sardel Paris",
     "sardel": "Sardel Paris",
+    "کیکو": "کیکو میلانو",
     "catinka": "کاتینکا",
     "anteros": "آنتروس",
     "versace": "ورساچه",
@@ -670,12 +747,42 @@ _BRAND_RETURN_ALIAS: dict[str, str] = {
     "bounce curl": "باونس کرل",
     "dr morning": "دکتر مورنینگ",
     "dr.morning": "دکتر مورنینگ",
+    "charlotte tilbury": "شارلوت تیلبری",
+    "ایو سن لورن": "ایوسن لورن",
+    "ysl": "ایوسن لورن",
+    "huda beauty": "هدی بیوتی",
+    "rare beauty": "رر بیوتی",
+    "patrick ta": "پاتریک تا",
+    "hourglass": "اورگلس",
+    "kayali": "کایالی",
+    "dodo girl": "دودوگرل",
+    "miniqueen": "مینی کویین",
+    "deep sense": "دیپ سنس",
+    "sunsafe": "سان سیف",
+    "vitalayer": "ویتالایر",
+    "iprime": "آی پرایم",
 }
+
+
+def _strip_fa_obfuscation_dots(text: str) -> str:
+    """حذف نقطه‌های ضد سانسور اینستاگرامی بین حروف فارسی مثل «د.یور» ← «دیور» و «شار.لوت» ← «شارلوت»."""
+    return re.sub(
+        r"(?<=[\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc])\.(?=[\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc])",
+        "",
+        text,
+    )
 
 
 def find_brand(text: str) -> str | None:
     """برندِ نزدیک‌تر به ابتدای متن («ایزیدین» قبل از «فارماسی» در هر کپشن)."""
-    hits = _all_matches(_compile(BRANDS), fold(text))
+    folded = fold(text)
+    if re.search(
+        r"[\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc]\.[\u0621-\u064a\u067e\u0686\u0698\u06a9\u06af\u06cc]",
+        folded,
+    ):
+        hits = _all_matches(_compile(BRANDS), _strip_fa_obfuscation_dots(folded))
+    else:
+        hits = _all_matches(_compile(BRANDS), folded)
     if not hits:
         return None
     raw = hits[0][2]
@@ -688,6 +795,20 @@ def find_product_name(text: str) -> str | None:
     hits = _all_matches(_compile(PRODUCT_TERMS), t)
     if not hits:
         return None
+    # اگر «نرم کننده لب» یا «پد آرایشی» پیدا شد، تکه‌ی کوتاه‌ترِ متداخل («نرم کننده») کنار گذاشته شود
+    longer_spans = [(s, e) for s, e, _ in hits if (e - s) >= 9]
+    filtered_hits = [
+        h
+        for h in hits
+        if not (
+            h[2] == "نرم کننده"
+            and any(
+                ls <= h[0] and h[1] <= le and (le - ls) > (h[1] - h[0]) for ls, le in longer_spans
+            )
+        )
+    ]
+    if filtered_hits:
+        hits = filtered_hits
     brand_pats = _compile(BRANDS)
     real = [h for h in hits if h[2] not in CATEGORY_WORDS]
 

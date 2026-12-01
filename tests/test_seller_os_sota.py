@@ -1970,3 +1970,123 @@ def test_round15b_stock_a2a_validation_and_cpanel_scripts(tmp_path: Path, monkey
     get_settings.cache_clear()
     db_mod._engine = None
     db_mod._session_factory = None
+
+
+def test_day2_video_cache_bridge_storefront_empty_diag_and_voice_photo_path_b(
+    isolated_seller_db: Path, monkeypatch: Any, tmp_path: Path
+) -> None:
+    """پوشش ۱) کش آماده ویدیو در bridge و پایپ‌لاین، ۲) empty-state شفاف /catalog و /marketplace، ۳) Path B صوتی+تصویری."""
+    import base64
+
+    from peyja.extract.pipeline import ExtractionPipeline
+    from peyja.runtime.bridge import fetch_pending_bridge_jobs, submit_bridge_extraction
+    from peyja.vlm_bench import _resolve_media_path
+
+    media_dir = tmp_path / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("MEDIA_DIR", str(media_dir))
+    get_settings.cache_clear()
+
+    one_px = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    )
+
+    async def _run() -> None:
+        await db_mod.ensure_schema()
+        factory = db_mod.get_session_factory()
+        async with factory() as s:
+            pg = Page(username="mmohebbi111", source="official", account_id="acc-empty")
+            s.add(pg)
+            await s.flush()
+            p_empty_id = pg.id
+            await s.commit()
+
+        # ۱) ویترین /catalog و /marketplace روی پیج بدون پست باید تشخیص دقیق و CTA مسیر B نشان دهد
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as cli:
+            cat_html = await cli.get("/catalog")
+            assert cat_html.status_code == 200
+            assert "@mmohebbi111" in cat_html.text
+            assert "Path B" in cat_html.text
+
+            mp_html = await cli.get("/marketplace")
+            assert mp_html.status_code == 200
+            assert "/dashboard" in mp_html.text
+
+            dash_html = await cli.get("/dashboard", params={"page_id": p_empty_id})
+            assert dash_html.status_code == 200
+            assert 'id="dec-audio"' in dash_html.text
+            assert 'id="dec-confirm"' in dash_html.text
+
+            # ۲) ورود سریع صوتی + متنی با auto_confirm=True ← انتشار فوری در /catalog و /api/catalog?page_id=...
+            b64_img = "data:image/png;base64," + base64.b64encode(one_px).decode()
+            inv = await cli.post(
+                "/api/seller/ingest-voice",
+                json={
+                    "page_id": p_empty_id,
+                    "transcript_text": "کرم آبرسان سنتلا قیمت ۵۲۰ هزار تومان",
+                    "image_base64": b64_img,
+                    "image_ext": "png",
+                    "default_on_hand": 7,
+                    "auto_confirm": True,
+                    "use_llm": False,
+                },
+            )
+            assert inv.status_code == 200
+            assert inv.json()["created"] == 1
+
+            cat_api = await cli.get("/api/catalog", params={"page_id": p_empty_id})
+            assert cat_api.status_code == 200
+            assert cat_api.json()["count"] == 1
+            assert cat_api.json()["items"][0]["verified"] is True
+
+        # ۳) کش ویدیو (frames/*.jpg در data/video_cache/raw_{id}) در _collect_multimodal_inputs و پل کارگر بدون نیاز به ffmpeg
+        async with factory() as s:
+            pg2 = Page(username="reel_shop", source="data_api", account_id="acc-reel")
+            s.add(pg2)
+            await s.flush()
+            raw = RawItem(
+                page_id=pg2.id,
+                kind="media",
+                ig_id="reel_99",
+                raw={"caption": "کوشن دیور داخل تصویر"},
+            )
+            s.add(raw)
+            await s.flush()
+            frames_dir = tmp_path / "video_cache" / f"raw_{raw.id}" / "frames"
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            f1 = frames_dir / "kf_01.png"
+            f1.write_bytes(one_px)
+
+            pipe = ExtractionPipeline(s, ai=None)
+            imgs, _tr = await pipe._collect_multimodal_inputs(raw.id)
+            assert f1 in imgs
+
+            jobs = await fetch_pending_bridge_jobs(s, page_id=pg2.id, limit=5)
+            assert len(jobs) == 1
+            assert any(m["source"] == "video_cache_frame" and m["exists"] for m in jobs[0]["media"])
+
+            sub = await submit_bridge_extraction(
+                s,
+                raw_item_id=raw.id,
+                vlm_payload={
+                    "extraction_successful": True,
+                    "category": "makeup",
+                    "brand": "دیور",
+                    "product_name": "کوشن دیور",
+                    "price_toman": 3250000,
+                    "stock_state": "in_stock",
+                    "confidence": 0.94,
+                },
+            )
+            assert sub["ok"] is True
+            assert sub["stats"]["stored"] == 1
+            await s.commit()
+
+        # ۴) _resolve_media_path مستقل از دایرکتوری جاری
+        assert _resolve_media_path("evals/gold-100/samples.json").is_file()
+
+    asyncio.run(_run())
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None

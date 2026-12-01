@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from peyja.catalog_query import (
     answer_product_query,
     collect_catalog_price_alerts,
+    get_connected_pages_diagnostics,
     get_learning_stats,
     query_catalog,
     render_storefront_html,
@@ -41,13 +42,19 @@ async def get_catalog_json(
     q: str = Query(default="", description="عبارت جستجو (نام محصول یا برند)"),
     category: str | None = Query(default=None, description="فیلتر دسته"),
     confirmed_only: bool = Query(default=False, description="فقط اقلام تأییدشده"),
+    page_id: int | None = Query(default=None, description="فیلتر فروشگاه"),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
     await ensure_schema()
     factory = get_session_factory()
     async with factory() as session:
         items = await query_catalog(
-            session, q=q, category=category, confirmed_only=confirmed_only, limit=limit
+            session,
+            q=q,
+            category=category,
+            confirmed_only=confirmed_only,
+            page_id=page_id,
+            limit=limit,
         )
     return {
         "schema_version": "ucp-peyja-v0.2",
@@ -89,12 +96,14 @@ async def review_catalog_item(product_id: int, req: ReviewRequest) -> dict[str, 
 async def storefront_page(
     q: str = Query(default=""),
     category: str | None = Query(default=None),
+    page_id: int | None = Query(default=None),
 ) -> HTMLResponse:
     await ensure_schema()
     factory = get_session_factory()
     async with factory() as session:
-        items = await query_catalog(session, q=q, category=category, limit=200)
-    html_out = render_storefront_html(items)
+        items = await query_catalog(session, q=q, category=category, page_id=page_id, limit=200)
+        connected_pages = () if items else await get_connected_pages_diagnostics(session)
+    html_out = render_storefront_html(items, connected_pages=connected_pages)
     json_ld = render_product_json_ld(items)
     script_tag = f'<script type="application/ld+json">{json_ld}</script></head>'
     html_out = html_out.replace("</head>", script_tag, 1)

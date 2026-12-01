@@ -670,8 +670,46 @@ async def get_learning_stats(session: AsyncSession) -> dict[str, Any]:
     }
 
 
+async def get_connected_pages_diagnostics(session: AsyncSession) -> list[dict[str, Any]]:
+    """خلاصه وضعیت صفحه‌های متصل (برای نمایش شفاف در ویترین خالی و داشبورد)."""
+    from sqlalchemy import func
+
+    pages = (await session.execute(select(Page).order_by(Page.id.asc()))).scalars().all()
+    raw_counts = dict(
+        (
+            await session.execute(
+                select(RawItem.page_id, func.count(RawItem.id))
+                .where(RawItem.kind == "media")
+                .group_by(RawItem.page_id)
+            )
+        ).all()
+    )
+    prod_counts = dict(
+        (
+            await session.execute(
+                select(Product.page_id, func.count(Product.id))
+                .where(Product.status != "rejected")
+                .group_by(Product.page_id)
+            )
+        ).all()
+    )
+    return [
+        {
+            "id": int(p.id),
+            "username": str(p.username or f"shop_{p.id}"),
+            "source": str(p.source or "instagram"),
+            "raw_media_count": int(raw_counts.get(p.id, 0)),
+            "product_count": int(prod_counts.get(p.id, 0)),
+        }
+        for p in pages
+    ]
+
+
 def render_storefront_html(
-    items: list[dict[str, Any]], *, page_title: str = "ویترین و کنسول تأیید پیجا"
+    items: list[dict[str, Any]],
+    *,
+    page_title: str = "ویترین و کنسول تأیید پیجا",
+    connected_pages: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
 ) -> str:
     """ویترین + کنسول تأیید مستقل RTL بدون درخواست بیرونی (قابل‌پیش‌نمایش در هر مرورگر و sandbox)."""
     confirmed = sum(1 for i in items if i.get("verified"))
@@ -729,7 +767,33 @@ def render_storefront_html(
             f'<h3>{title}</h3><div class="meta">برند: {brand}</div>'
             f'<div class="price" id="pr-{pid}">{html.escape(price_str)}</div>{actions}</div>'
         )
-    cards_html = "\n".join(cards) or '<p class="empty">هنوز محصولی در کاتالوگ ثبت نشده است.</p>'
+    if cards:
+        cards_html = "\n".join(cards)
+    else:
+        diag_lines = "".join(
+            f"<li><code>@{html.escape(str(pg['username']))}</code> ({html.escape(str(pg['source']))}) — "
+            f"{int(pg['raw_media_count'])} پست خام · {int(pg['product_count'])} محصول "
+            f'<a href="/dashboard?page_id={int(pg["id"])}" style="color:#38bdf8">[باز کردن داشبورد]</a></li>'
+            for pg in connected_pages
+        )
+        diag_block = (
+            f'<ul style="text-align:right;margin:.7rem auto;max-width:520px;line-height:1.8">{diag_lines}</ul>'
+            if diag_lines
+            else "<p class='meta'>هنوز هیچ صفحه‌ای به پایگاه داده متصل نشده است.</p>"
+        )
+        first_pid = int(connected_pages[0]["id"]) if connected_pages else 1
+        cards_html = (
+            '<div class="card" style="grid-column:1/-1;text-align:center;padding:1.6rem">'
+            '<h3 style="margin-top:0">هنوز محصولی در کاتالوگ ثبت نشده است</h3>'
+            '<p class="meta">اگر صفحه اینستاگرام شما تازه‌تأسیس یا بدون پست است (media_count=0) یا هنوز استخراجی اجرا نشده، '
+            "می‌توانید در ۲ دقیقه با ویس، عکس قفسه یا متن لیست کالاها کاتالوگ را بسازید:</p>"
+            f"{diag_block}"
+            '<div style="display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap;margin-top:.8rem">'
+            f'<a class="btn ok" style="text-decoration:none;padding:.5rem 1rem" href="/dashboard?page_id={first_pid}">🎙️ ثبت سریع ویس / عکس / متن (Path B)</a>'
+            '<a class="btn buy" style="text-decoration:none;padding:.5rem 1rem" href="/marketplace">✨ بازارچه عمومی</a>'
+            '<a class="btn" style="background:#334155;color:#e2e8f0;text-decoration:none;padding:.5rem 1rem" href="/.well-known/ucp">UCP / API</a>'
+            "</div></div>"
+        )
     return f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -765,7 +829,9 @@ h3{{margin:.2rem 0;font-size:.95rem;line-height:1.45;color:#f8fafc}}
 <div class="hdr"><h1>🛍️ {html.escape(page_title)}</h1>
 <div class="stats"><span class="pill">کل: {len(items)}</span>
 <span class="pill">تأییدشده: {confirmed}</span>
-<span class="pill">قیمت‌دار: {priced}</span></div></div>
+<span class="pill">قیمت‌دار: {priced}</span>
+<a class="pill" style="color:#38bdf8;text-decoration:none" href="/dashboard">کنسول فروشنده ↗</a>
+<a class="pill" style="color:#a7f3d0;text-decoration:none" href="/marketplace">بازارچه ↗</a></div></div>
 <div class="bar"><input id="q" type="search" placeholder="جستجو در عنوان، برند یا دسته..." oninput="flt()">
 <select id="fc" onchange="flt()">{"".join(cat_opts)}</select>
 <select id="fs" onchange="flt()"><option value="all">همه وضعیت‌ها</option><option value="confirmed">تأییدشده</option><option value="candidate">در صف بررسی</option><option value="rejected">ردشده</option></select></div>

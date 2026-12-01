@@ -104,6 +104,14 @@ if [ "$RUN_REHYDRATE" -eq 1 ]; then
   bash "$REPO_ROOT/scripts/peyja.sh" rehydrate-official --page-id 0 --fallback-data-api --max-media 10
 fi
 
+# ۵.۵) بازکردن خودکار آرشیو تصاویر در صورت موجود بودن در out/ (بدون نیاز به دستور دستی tar)
+for tgz in "$REPO_ROOT/out/peyja-gold-dev-media.tar.gz" "$REPO_ROOT/out/peyja-batch3-test-media.tar.gz"; do
+  if [ -f "$tgz" ]; then
+    echo "📦 بازکردن آرشیو رسانه روی سرور: $(basename "$tgz") ..."
+    tar -xzf "$tgz" -C "$REPO_ROOT" || true
+  fi
+done
+
 MEDIA_COUNT=0
 if [ -d "$REPO_ROOT/data/media" ]; then
   MEDIA_COUNT="$(find "$REPO_ROOT/data/media" -type f 2>/dev/null | wc -l | tr -d ' ')"
@@ -116,7 +124,7 @@ if [ "$RUN_GOLD" -eq 1 ]; then
     echo "🖼 اجرای بنچمارک چندوجهی با تصویر روی batch2-multimodal-gold.json ($MEDIA_COUNT فایل رسانه) ..."
     bash "$REPO_ROOT/scripts/peyja.sh" vlm-gold --gold evals/gold-100/batch2-multimodal-gold.json --no-think -j 4 --fresh --out out/vlm-batch2-latest.json
   else
-    echo "⚠️ data/media روی این سرور خالی است؛ batch2 بدون تصویر اجرا نمی‌شود. ابتدا out/peyja-gold-dev-media.tar.gz را در $REPO_ROOT باز کنید." >&2
+    echo "⚠️ data/media روی این سرور خالی است؛ batch2 بدون تصویر اجرا نمی‌شود. ابتدا out/peyja-gold-dev-media.tar.gz را در $REPO_ROOT/out/ آپلود کنید." >&2
   fi
 fi
 
@@ -124,10 +132,11 @@ echo ""
 echo "ℹ️ وضعیت تصاویر چندوجهی (data/media): $MEDIA_COUNT فایل محلی"
 echo "📌 دستورهای آمادهٔ کپی (از هر مسیر در ترمینال cPanel):"
 echo "  bash $REPO_ROOT/scripts/peyja.sh rehydrate-official --page-id 0 --fallback-data-api --max-media 10"
-echo "  bash $REPO_ROOT/scripts/peyja.sh vlm-gold --gold evals/gold-100/samples.json --no-think -j 4 --fresh --out out/vlm-dev-r15.json"
+echo "  bash $REPO_ROOT/scripts/peyja.sh vlm-gold --gold evals/gold-100/samples.json --no-think -j 4 --fresh --out out/vlm-dev-latest.json"
 if [ "$MEDIA_COUNT" -gt 0 ]; then
-  echo "  bash $REPO_ROOT/scripts/peyja.sh vlm-gold --gold evals/gold-100/batch2-multimodal-gold.json --no-think -j 4 --fresh --out out/vlm-batch2-r15.json"
+  echo "  bash $REPO_ROOT/scripts/peyja.sh vlm-gold --gold evals/gold-100/batch2-multimodal-gold.json --no-think -j 4 --fresh --out out/vlm-batch2-latest.json"
+  echo "  bash $REPO_ROOT/scripts/peyja.sh vlm-gold --gold evals/gold-100/batch3-gold.json --no-think -j 4 --fresh --out out/vlm-batch3-test.json"
 else
-  echo "  # برای بنچمارک تصویری batch2: فایل out/peyja-gold-dev-media.tar.gz را داخل $REPO_ROOT آپلود و با tar -xzf باز کنید، سپس:"
-  echo "  bash $REPO_ROOT/scripts/peyja.sh vlm-gold --gold evals/gold-100/batch2-multimodal-gold.json --no-think -j 4 --fresh --out out/vlm-batch2-r15.json"
+  echo "  # برای بنچمارک تصویری: peyja-gold-dev-media.tar.gz (و در مرحله تست batch3-test-media.tar.gz) را در $REPO_ROOT/out/ بگذارید و اجرا کنید:"
+  echo "  bash $REPO_ROOT/scripts/cpanel-sync.sh --gold"
 fi

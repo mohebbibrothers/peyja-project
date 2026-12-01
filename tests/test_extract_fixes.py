@@ -180,3 +180,80 @@ def test_verification_sheet_embeds_thumbnail_and_fields(tmp_path: Path) -> None:
     assert "@rozhia.shop" in html_out
     assert 'data-f="product_name"' in html_out
     assert 'data-f="old_price_toman"' in html_out
+
+
+def test_day2_wholesale_shades_stock_lipcare_and_obfuscated_brands() -> None:
+    """قفل کردن خطاهای کشف‌شده در صفحات واقعی روز دوم (بدون دست‌زدن به test)."""
+    from peyja.extract.catalog import find_brand
+    from peyja.extract.pipeline import hybrid_fuse_dict
+
+    # ۱) شمارش بسته/جین/قیمت عمده و تک نباید وارد shades شود + قیمت تک بر عمده اولویت دارد
+    r_pack = ExtractionPipeline.extract_signals_fa(
+        "پد قارچی فانتزی 😍 قیمت بسته ۲۴ عددی ۱.۴۳۰.۰۰۰\nحداقل خرید ۱۲ عدد\nقیمت عمده ۹۲\nقیمت تک ۳۷"
+    )
+    assert r_pack["shades"] == []
+    assert r_pack["price_toman"] == 37_000
+    assert r_pack["category"] == "makeup"
+
+    # ۲) اتمام موجودی صریح حتی کنار قیمت نباید in_stock شود؛ و در hybrid_fuse_dict محفوظ می‌ماند
+    r_oos = ExtractionPipeline.extract_signals_fa(
+        "برق لب پاپیونی حرارتی 🌸 ❌اتمام موجودی❌\nقیمت عمده ۸۸\nقیمت تک ۶۰"
+    )
+    assert r_oos["stock_state"] == "out_of_stock"
+    assert r_oos["shades"] == []
+    assert r_oos["category"] == "makeup"
+    fused_oos = hybrid_fuse_dict(
+        "برق لب ❌اتمام موجودی❌ قیمت تک ۶۰",
+        {**r_oos, "confidence": 0.92, "products": []},
+        {
+            "price_toman": 60_000,
+            "stock_state": "in_stock",
+            "category": "makeup",
+            "confidence": 0.9,
+            "products": [],
+        },
+    )
+    assert fused_oos["stock_state"] == "out_of_stock"
+
+    # ۳) خطای truthiness مقدار "unknown" از VLM نباید stock_state قطعی را بپوشاند
+    fused_keep = hybrid_fuse_dict(
+        "کرم پودر شارژ شد",
+        {
+            "price_toman": None,
+            "stock_state": "in_stock",
+            "category": "makeup",
+            "confidence": 0.7,
+            "products": [],
+        },
+        {
+            "price_toman": None,
+            "stock_state": "unknown",
+            "category": "makeup",
+            "confidence": 0.85,
+            "products": [],
+        },
+    )
+    assert fused_keep["stock_state"] == "in_stock"
+
+    # ۴) «نرم کننده لب» و «لیپ بالم آبرسانی لب» آرایشی‌اند، نه مراقبت مو یا پوست صورت
+    r_lip1 = ExtractionPipeline.extract_signals_fa("رژ لب خیس هدی موجی نرم کننده لب قیمت عمده ۶۳")
+    assert r_lip1["category"] == "makeup"
+    assert r_lip1["brand"] == "هدی موجی"
+    assert r_lip1["price_toman"] == 63_000
+
+    r_lip2 = ExtractionPipeline.extract_signals_fa(
+        "\u2068لیپ بالم ایوسن لورن\u2069\nرایحه خوبی داره و لباتونو ابرسانی میکنه\nبها:۲/۱۹۸"
+    )
+    assert r_lip2["category"] == "makeup"
+    assert r_lip2["brand"] == "ایوسن لورن"
+    assert r_lip2["price_toman"] == 2_198_000
+
+    # ۵) برندهای نقطه‌گذاری ضد سانسور و برندهای رایج روز دوم
+    assert find_brand("پالت رژگونه شار.لوت تیلبری") == "شارلوت تیلبری"
+    assert find_brand("کوشن د.یور اصلی") == "دیور"
+    assert find_brand("پک آرایشی کیکو") == "کیکو میلانو"
+    assert find_brand("کانسیلر آرتسکین") == "آرتسکین"
+    assert find_brand("سایه دودوگرل") == "دودوگرل"
+    assert find_brand("سرم آی پرایم") == "آی پرایم"
+    assert find_brand("کرم دور چشم آیسول") == "آیسول"
+    assert find_brand("میسلار دیپ سنس") == "دیپ سنس"

@@ -473,10 +473,11 @@ def parse_price_fa(text: str) -> PriceParseResult:
                 PriceCandidate(val, m.group(0), "current", 0.86, ["فرم گفتاری صدگانی"])
             )
 
-    # قیمت با برچسب صریح («قیمت محصول: 53»، «قیمت محصول: ۶۹»، «قیمت: 125» بدون واحد «تومان»)
+    # قیمت با برچسب صریح («قیمت محصول: 53»، «قیمت تک ۱۳۵»، «قیمت عمده ۹۲» بدون واحد «تومان»)
     covered = {c.raw_text for c in candidates}
+    explicit_tagged: list[tuple[bool, PriceCandidate]] = []
     for m in re.finditer(
-        r"(?:قیمت(?:\s*(?:محصول|فروش|تخفیفی|نهایی|قطعی|هر\s*عدد))?|بها)\s*[:=]\s*"
+        r"(?:قیمت\s*(?:محصول|فروش|تخفیفی|نهایی|قطعی|هر\s*عدد|تک|تکی|عمده|همکار)\s*[:=]?|(?:قیمت|بها)\s*[:=])\s*"
         r"(?P<num>\d{2,12})(?![\d/.,%]|\s*(?:mil|ml|gr|g|cc|kg|گرم|میل|میلی|لیتر|تایی|عددی|درصد|ساعته|ساعت|روزه)\b)",
         t,
     ):
@@ -491,10 +492,34 @@ def parse_price_fa(text: str) -> PriceParseResult:
         ):
             continue
         val = num if num >= 100_000 else num * 1_000
-        candidates.append(
-            PriceCandidate(val, raw, "current", 0.92, ["قیمت با پیشوند صریح «قیمت:»"])
+        matched_head = m.group(0)
+        is_retail = bool(re.search(r"قیمت\s*(?:تک|تکی|هر\s*عدد)", matched_head))
+        explicit_tagged.append(
+            (
+                is_retail,
+                PriceCandidate(val, raw, "current", 0.92, ["قیمت با پیشوند صریح «قیمت:»"]),
+            )
         )
         covered.add(raw)
+    if explicit_tagged:
+        # اگر فروشگاه هم «قیمت عمده/جین» و هم «قیمت تک» دارد، قیمت تکیِ مصرف‌کننده اولویت دارد
+        explicit_tagged.sort(key=lambda pair: 0 if pair[0] else 1)
+        has_retail = any(is_ret for is_ret, _ in explicit_tagged)
+        if has_retail:
+            candidates = [
+                c
+                for c in candidates
+                if c.kind != "current"
+                or not re.search(
+                    rf"(?:بسته|جین)\s*\d+\s*عددی[^0-9]{{0,12}}{re.escape(c.raw_text)}",
+                    t,
+                )
+            ]
+        for is_ret, cand in explicit_tagged:
+            if is_ret:
+                candidates.insert(0, cand)
+            else:
+                candidates.append(cand)
 
     # اعداد برهنه (بدون واحد) — فقط وقتی هنوز کاندیدایی نداریم یا عدد بزرگ است
     for m in _bare_pattern().finditer(t):

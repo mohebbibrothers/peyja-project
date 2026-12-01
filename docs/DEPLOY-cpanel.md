@@ -278,3 +278,23 @@ touch /home/USER/peyja/tmp/restart.txt
    ```
    در این حالت کامپیوتر محلی خودش اتصال خروجی HTTPS به cPanel باز می‌کند (`GET /api/worker/bridge/pending`)، پست‌های استخراج‌نشده را از cPanel می‌گیرد، با `qwen-local` تحلیل می‌کند و نتیجهٔ دقیق را به `POST /api/worker/bridge/submit` روی cPanel تحویل می‌دهد تا عیناً از فیلتر `ExtractionPipeline` و `Evidence` عبور کند.
 
+---
+
+## همگام‌سازی خودکار، آرشیو تصاویر چندوجهی (`batch2` / `batch3`) و ورود سریع بدون پست (`Path B`)
+
+۱. **به‌روزرسانی، تست زنده Qwen و گزارش وضعیت در هر لحظه (از هر پوشه حتی `~`):**
+   ```bash
+   bash /home/kavehncp/peyja/scripts/cpanel-sync.sh
+   ```
+۲. **اجرای بنچمارک چندوجهی با تصویر (`batch2` توسعه و `batch3` تست روز ۲):**
+   فایل‌های رسانه‌ی اینستاگرام به‌دلیل حجم و کپی‌رایت در مخزن Git نیستند.
+   - فایل‌های `out/peyja-gold-dev-media.tar.gz` (`dev` شامل `samples.json` + `batch2`) و `out/peyja-batch3-test-media.tar.gz` (`test` روز ۲، با `۰` همپوشانی با `dev`) را از محیط workspace در مسیر `/home/kavehncp/peyja/out/` آپلود کنید (از طریق File Manager پنل cPanel یا `scp`).
+   - سپس همین دستور ساده آن‌ها را خودکار باز و بنچمارک زنده را اجرا می‌کند:
+     ```bash
+     bash /home/kavehncp/peyja/scripts/cpanel-sync.sh --gold
+     # و سپس برای ارزیابی یک‌بارهٔ روز ۲ روی Batch-3 با تصویر:
+     bash /home/kavehncp/peyja/scripts/peyja.sh vlm-gold --gold evals/gold-100/batch3-gold.json --no-think -j 4 --fresh --out out/vlm-batch3-test.json
+     ```
+۳. **اگر صفحهٔ اینستاگرام هنوز ۰ پست دارد (مثل `@mmohebbi111` با `media_count=0`):**
+   - مستقیم وارد **`https://YOUR_CPANEL_DOMAIN/dashboard`** شوید و در تب **«کاتالوگ ۱۰ثانیه‌ای + ورود اعلامی»** لیست متنی، عکس قفسه یا فایل صوتی (ویس) را با تیک **«انتشار فوری در `/catalog`»** ثبت کنید تا در جا وارد `/catalog`، `/marketplace` و `/.well-known/ucp` شود.
+

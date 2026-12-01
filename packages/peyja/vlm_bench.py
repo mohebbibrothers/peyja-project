@@ -139,6 +139,17 @@ def _to_pred(sample_id: str, r: SafeProductExtraction) -> dict[str, Any]:
     }
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_media_path(raw: str | Path) -> Path:
+    p = Path(raw)
+    if p.is_file() or p.is_absolute():
+        return p
+    cand = _REPO_ROOT / p
+    return cand if cand.is_file() else p
+
+
 def _sample_image_paths(sample: dict[str, Any], *, max_images: int = 16) -> list[Path]:
     """جمع‌آوری همه‌ی اسلایدهای کاروسل، فریم‌های کلیدی ویدیو و تصویر کاور بدون تکرار."""
     raw_list: list[Any] = []
@@ -153,7 +164,7 @@ def _sample_image_paths(sample: dict[str, Any], *, max_images: int = 16) -> list
     out: list[Path] = []
     seen: set[Path] = set()
     for item in raw_list:
-        p = Path(item)
+        p = _resolve_media_path(item)
         if p in seen:
             continue
         if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"} and p.is_file():
@@ -186,7 +197,7 @@ def _count_expected_and_found_images(sample: dict[str, Any]) -> tuple[int, int]:
             if s and s not in seen_refs:
                 seen_refs.add(s)
                 raw_refs.append(s)
-    found = sum(1 for s in raw_refs if Path(s).is_file())
+    found = sum(1 for s in raw_refs if _resolve_media_path(s).is_file())
     return len(raw_refs), found
 
 
