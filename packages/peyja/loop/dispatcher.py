@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from peyja.models import (
     Conversation,
     Evidence,
+    MediaFile,
     Message,
     Offer,
     Page,
@@ -475,3 +476,144 @@ async def ingest_official_posts_event(
     stats = await ExtractionPipeline(session, ai=None).run_for_page(page.id)
     _log.info("📥 پست‌های رسمی (@%s): %s پست ← %s محصول", page.username, archived, stats["products"])
     return {"page_id": page.id, "username": page.username, "archived": archived, **stats}
+
+
+def _extract_official_media_urls(raw_post: dict[str, Any]) -> list[str]:
+    """استخراج ایمن URL تصاویر/ویدیوی پست رسمی برای آرشیو و تحلیل Qwen-VL."""
+    urls: list[str] = []
+    for k in ("media_url", "display_url", "image_url", "thumbnail_url"):
+        u = raw_post.get(k)
+        if isinstance(u, str) and u.startswith(("http://", "https://")):
+            urls.append(u)
+    children = raw_post.get("children")
+    if isinstance(children, dict):
+        children = children.get("data") or []
+    if isinstance(children, list):
+        for ch in children:
+            if not isinstance(ch, dict):
+                continue
+            for k in ("media_url", "display_url", "image_url", "thumbnail_url"):
+                u = ch.get(k)
+                if isinstance(u, str) and u.startswith(("http://", "https://")):
+                    urls.append(u)
+    return list(dict.fromkeys(urls))
+
+
+async def hydrate_and_extract_official_page(
+    page_id: int,
+    *,
+    ai_override: Any | None = None,
+    archiver_client: Any | None = None,
+) -> dict[str, Any]:
+    """پس‌زمینه‌ی همگام‌سازی رسمی: دانلود تصاویر پست‌ها + استخراج چندوجهی با Qwen-VL."""
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.extract.pipeline import ExtractionPipeline
+    from peyja.ingest.media import MediaArchiver
+    from peyja.provider.llm import OpenAICompatProvider, get_ai_provider
+
+    await ensure_schema()
+    factory = get_session_factory()
+    archived_files = 0
+    ai_prov: Any = ai_override
+    close_ai = False
+    if ai_prov is None:
+        cand = get_ai_provider()
+        if isinstance(cand, OpenAICompatProvider):
+            h = await cand.health()
+            if h.get("ok"):
+                ai_prov = cand
+                close_ai = True
+            else:
+                await cand.aclose()
+        else:
+            ai_prov = cand
+            close_ai = hasattr(ai_prov, "aclose")
+
+    try:
+        async with factory() as session:
+            archiver = MediaArchiver(session, client=archiver_client)
+            try:
+                raws = (
+                    (
+                        await session.execute(
+                            select(RawItem)
+                            .where(RawItem.page_id == page_id, RawItem.kind == "media")
+                            .order_by(RawItem.id.desc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for raw in raws:
+                    existing_mf = (
+                        await session.execute(
+                            select(MediaFile.id).where(MediaFile.raw_item_id == raw.id).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if existing_mf is not None:
+                        continue
+                    urls = _extract_official_media_urls(raw.raw or {})
+                    if not urls:
+                        continue
+                    saved = await archiver.archive_urls(raw, urls, max_per_item=3)
+                    archived_files += len(saved)
+            finally:
+                if archiver_client is None:
+                    await archiver.aclose()
+
+            needs_vlm_reprocess = False
+            if ai_prov is not None:
+                # پست‌هایی که اکنون عکس دارند اما هنوز با VLM تحلیل نشده‌اند (و تأیید دستی نشده‌اند)
+                ev_rows = (
+                    await session.execute(
+                        select(Evidence.source_id, Evidence.method, Product.status)
+                        .join(Product, Product.id == Evidence.product_id)
+                        .where(Product.page_id == page_id)
+                    )
+                ).all()
+                ev_by_src: dict[str, list[tuple[str, str]]] = {}
+                for src, meth, st in ev_rows:
+                    if src:
+                        ev_by_src.setdefault(str(src), []).append((str(meth or ""), str(st or "")))
+
+                raw_rows = (
+                    (
+                        await session.execute(
+                            select(RawItem).where(
+                                RawItem.page_id == page_id, RawItem.kind == "media"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for raw in raw_rows:
+                    has_mf = (
+                        await session.execute(
+                            select(MediaFile.id).where(MediaFile.raw_item_id == raw.id).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if has_mf is None:
+                        continue
+                    src_evs = ev_by_src.get(str(raw.ig_id), [])
+                    if not src_evs or (
+                        not any(m in ("vlm", "human_review", "echo_dm") for m, _ in src_evs)
+                        and all(st == "candidate" for _, st in src_evs)
+                    ):
+                        needs_vlm_reprocess = True
+                        break
+
+            stats = await ExtractionPipeline(session, ai=ai_prov).run_for_page(
+                page_id,
+                reprocess=needs_vlm_reprocess,
+            )
+            await session.commit()
+            return {
+                "page_id": page_id,
+                "archived_files": archived_files,
+                "used_vlm": ai_prov is not None,
+                **stats,
+            }
+    finally:
+        if close_ai and ai_prov is not None and hasattr(ai_prov, "aclose"):
+            await ai_prov.aclose()

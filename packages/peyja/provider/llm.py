@@ -520,6 +520,7 @@ async def diagnose_llm_connectivity(
     model: str | None = None,
     api_key: str | None = None,
     verify_ssl: bool | None = None,
+    enable_thinking: bool | None = None,
     run_chat_test: bool = False,
     run_vision_test: bool = False,
     test_prompt: str | None = None,
@@ -535,6 +536,11 @@ async def diagnose_llm_connectivity(
     eff_key = s.qwen_api_key if api_key is None else api_key
     eff_verify_ssl = s.qwen_verify_ssl if verify_ssl is None else verify_ssl
     eff_headers = _parse_extra_headers(s.qwen_custom_headers)
+    eff_thinking = (
+        (False if s.qwen_enable_thinking is None else s.qwen_enable_thinking)
+        if enable_thinking is None
+        else enable_thinking
+    )
     parsed = urlparse(eff_url)
     host = parsed.hostname or ""
     is_private = _is_private_or_local_url(eff_url)
@@ -553,7 +559,7 @@ async def diagnose_llm_connectivity(
         api_key=eff_key,
         timeout=min(float(s.qwen_timeout), 25.0),
         max_retries=1,
-        enable_thinking=False if s.qwen_enable_thinking is None else s.qwen_enable_thinking,
+        enable_thinking=eff_thinking,
         verify_ssl=eff_verify_ssl,
         extra_headers=eff_headers,
         client=client,
@@ -655,7 +661,7 @@ async def diagnose_llm_connectivity(
                     [
                         {
                             "role": "system",
-                            "content": 'فقط یک JSON معتبر برگردان (نمونه: {"ok": true, "product_name": "...", "price_toman": 500000})',
+                            "content": 'فقط یک JSON معتبر برگردان؛ قیمت به تومان کامل باشد (مثلاً ۵۰۰ تومن در عرف آرایشی = 500000): {"ok": true, "product_name": "...", "price_toman": 500000}',
                         },
                         {"role": "user", "content": user_prompt},
                     ],
@@ -667,6 +673,9 @@ async def diagnose_llm_connectivity(
                 parsed_json = parse_json_loose(res.content)
                 out["chat_parsed"] = parsed_json if isinstance(parsed_json, dict) else None
                 out["chat_test_ok"] = isinstance(parsed_json, dict)
+                if isinstance(parsed_json, dict) and parsed_json.get("price_toman") is not None:
+                    p_val = parsed_json.get("price_toman")
+                    out["chat_price_toman_normalized"] = isinstance(p_val, int) and p_val >= 1000
             except Exception as exc:
                 out["chat_test_ok"] = False
                 out["error"] = f"chat_test failed: {type(exc).__name__}: {exc}"

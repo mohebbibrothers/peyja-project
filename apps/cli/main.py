@@ -259,22 +259,56 @@ def sync_official(
 
 
 async def _sync_official(account_id: str = "") -> None:
+    from sqlalchemy import select
+
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.models import Page
     from peyja.provider.boxapi_official import BoxApiOfficialProvider, OfficialApiError
 
     provider = BoxApiOfficialProvider()
     try:
-        targets: list[tuple[str, str]] = []
+        targets: list[tuple[str, str, str | None]] = []
         if account_id:
-            targets.append((account_id, account_id))
+            targets.append((account_id, account_id, None))
         else:
             accounts = await provider.get_accounts()
             for a in accounts:
                 if a.get("is_active") and a.get("id"):
-                    targets.append((str(a["id"]), str(a.get("username") or a["id"])))
+                    ig_uid = str(a.get("instagram_user_id") or a.get("user_id") or "") or None
+                    targets.append((str(a["id"]), str(a.get("username") or a["id"]), ig_uid))
         if not targets:
             typer.echo("❌ هیچ اکانت فعالی در API رسمی پیدا نشد")
             raise typer.Exit(code=1)
-        for aid, uname in targets:
+
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as session:
+            for aid, uname, ig_uid in targets:
+                pg = (
+                    await session.execute(select(Page).where(Page.account_id == aid))
+                ).scalar_one_or_none()
+                if pg is None and uname != aid:
+                    pg = (
+                        await session.execute(select(Page).where(Page.username == uname))
+                    ).scalar_one_or_none()
+                if pg is None:
+                    session.add(
+                        Page(
+                            username=uname,
+                            ig_user_id=ig_uid,
+                            source="official",
+                            account_id=aid,
+                        )
+                    )
+                else:
+                    if uname != aid:
+                        pg.username = uname
+                    pg.account_id = aid
+                    if ig_uid:
+                        pg.ig_user_id = ig_uid
+            await session.commit()
+
+        for aid, uname, _ in targets:
             res = await provider.list_posts(aid)
             typer.echo(f"📥 @{uname} ({aid}) → {json.dumps(res, ensure_ascii=False)}")
     except OfficialApiError as e:
@@ -1561,6 +1595,11 @@ def vlm_probe_cmd(
         "--vision-test",
         help="تست چندوجهی ارسال تصویر ۶۴×۶۴ (برای مدل‌های Vision مثل Qwen-VL-30B)",
     ),
+    enable_thinking: bool | None = typer.Option(
+        None,
+        "--think/--no-think",
+        help="روشن/خاموش کردن حالت تفکر مدل برای این تست (مثلاً --no-think)",
+    ),
     base_url: str = typer.Option("", "--base-url", help="آدرس اختیاری برای آزمایش"),
     api_key: str | None = typer.Option(None, "--api-key", help="توکن Bearer اختیاری برای آزمایش"),
     model: str = typer.Option("", "--model", help="نام مدل اختیاری برای آزمایش"),
@@ -1575,6 +1614,7 @@ def vlm_probe_cmd(
             model=model or None,
             api_key=api_key,
             verify_ssl=False if insecure else None,
+            enable_thinking=enable_thinking,
             run_chat_test=chat_test,
             run_vision_test=vision_test,
         )

@@ -37,6 +37,22 @@ class ProductItem(BaseModel):
     old_price_toman: int | None = Field(default=None, description="قیمت قبل از تخفیف")
     stock_state: StockState = Field(default="unknown", description="وضعیت موجودی")
 
+    @model_validator(mode="after")
+    def _item_business_rules(self) -> ProductItem:
+        for label, v in (
+            ("price_toman", self.price_toman),
+            ("old_price_toman", self.old_price_toman),
+        ):
+            if v is not None and not (MIN_PRICE_TOMAN <= v <= MAX_PRICE_TOMAN):
+                raise ValueError(f"products[*].{label}={v} خارج از بازه‌ی معقول است")
+        if (
+            self.price_toman is not None
+            and self.old_price_toman is not None
+            and self.old_price_toman < self.price_toman
+        ):
+            raise ValueError("قیمت قدیم محصول نمی‌تواند کمتر از قیمت فعلی باشد")
+        return self
+
 
 class SafeProductExtraction(BaseModel):
     """اسکیمای امن استخراج محصول از کپشن/تصویر — با مسیر فرار."""

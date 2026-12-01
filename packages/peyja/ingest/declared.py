@@ -69,29 +69,65 @@ async def ingest_seller_declared(
     await session.flush()
 
     specs = ExtractionPipeline.extract_multi_fa(combined) if combined else []
+    used_vlm = False
     if image_paths and ai is not None:
         pipe = ExtractionPipeline(session, ai=ai)
         vlm = await pipe._vlm_extract_raw(combined, image_paths=list(image_paths))
-        if vlm is not None and vlm.extraction_successful and not specs:
-            specs = [
-                {
-                    "title": vlm.title_fa or vlm.product_name or "محصول اعلام‌شده",
-                    "product_name": vlm.product_name,
-                    "brand": vlm.brand,
-                    "category": vlm.category,
-                    "colors": vlm.colors,
-                    "shades": vlm.shades,
-                    "sizes": vlm.sizes,
-                    "price_toman": vlm.price_toman,
-                    "stock_state": vlm.stock_state,
-                    "confidence": max(float(vlm.confidence), 0.7),
-                }
-            ]
+        if vlm is not None and vlm.extraction_successful:
+            used_vlm = True
+            vlm_specs: list[dict[str, Any]] = []
+            if vlm.products:
+                for p in vlm.products:
+                    vlm_specs.append(
+                        {
+                            "title": p.name_fa or vlm.title_fa or "محصول اعلام‌شده",
+                            "product_name": p.name_fa or vlm.product_name,
+                            "brand": p.brand or vlm.brand,
+                            "category": p.category or vlm.category,
+                            "colors": p.colors or vlm.colors,
+                            "shades": p.shades or vlm.shades,
+                            "sizes": p.sizes or vlm.sizes,
+                            "price_toman": p.price_toman
+                            if p.price_toman is not None
+                            else (vlm.price_toman if len(vlm.products) == 1 else None),
+                            "stock_state": p.stock_state or vlm.stock_state,
+                            "confidence": max(float(vlm.confidence), 0.75),
+                        }
+                    )
+            else:
+                vlm_specs.append(
+                    {
+                        "title": vlm.title_fa or vlm.product_name or "محصول اعلام‌شده",
+                        "product_name": vlm.product_name,
+                        "brand": vlm.brand,
+                        "category": vlm.category,
+                        "colors": vlm.colors,
+                        "shades": vlm.shades,
+                        "sizes": vlm.sizes,
+                        "price_toman": vlm.price_toman,
+                        "stock_state": vlm.stock_state,
+                        "confidence": max(float(vlm.confidence), 0.75),
+                    }
+                )
+            if not specs:
+                specs = vlm_specs
+            elif len(specs) == 1 and len(vlm_specs) == 1:
+                sp0, vp0 = specs[0], vlm_specs[0]
+                for field in ("price_toman", "brand", "category", "product_name"):
+                    if not sp0.get(field) and vp0.get(field):
+                        sp0[field] = vp0[field]
+                for list_field in ("colors", "shades", "sizes"):
+                    if not sp0.get(list_field) and vp0.get(list_field):
+                        sp0[list_field] = vp0[list_field]
+                if sp0.get("stock_state") in (None, "unknown") and vp0.get("stock_state"):
+                    sp0["stock_state"] = vp0["stock_state"]
+            elif len(vlm_specs) > len(specs):
+                specs = vlm_specs
 
     created = 0
     merged = 0
     out_items: list[dict[str, Any]] = []
-    method = "voice_note" if audio_path else "declared_text"
+    method = "voice_note" if audio_path else ("vlm_photo" if used_vlm else "declared_text")
 
     for sp in specs:
         pname = sp.get("product_name")

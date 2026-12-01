@@ -111,13 +111,15 @@ async def boxapi_webhook(
         # قرارداد BoxAPI: پیام‌ها داخل آرایه‌ی data.messaging[] — چند رویداد در یک payload
         from peyja.loop.dispatcher import (
             classify_events,
+            hydrate_and_extract_official_page,
             ingest_official_posts_event,
             learn_from_seller_echo,
             record_inbound,
         )
 
+        official_sync: dict[str, Any] | None = None
         if event_type == "action.list_posts":
-            await ingest_official_posts_event(session, payload)
+            official_sync = await ingest_official_posts_event(session, payload)
 
         classified_list = classify_events(payload)
         for classified in classified_list:
@@ -140,6 +142,9 @@ async def boxapi_webhook(
             )
         )
         await session.commit()
+
+    if official_sync and official_sync.get("page_id"):
+        background_tasks.add_task(hydrate_and_extract_official_page, int(official_sync["page_id"]))
 
     # پاسخ خودکار P0 + پیش‌نویس کاتالوگ A1 — در پس‌زمینه، تا پاسخ وب‌هوک تأخیر نگیرد
     # (BoxAPI در صورت timeout تا ۳ بار retry می‌کند؛ پاسخ سریع = بدون پاسخ تکراری)

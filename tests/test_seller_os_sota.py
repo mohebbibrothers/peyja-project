@@ -769,3 +769,244 @@ def test_payment_callback_security_zarinpal_and_law5_4_audit(
         assert rep["lexicon_audit_law5_4"]["dead_keys"] == []
 
     asyncio.run(_run())
+
+
+def test_vlm_probe_no_think_and_sub1000_price_retry_and_multimodal_sync(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """تست واقعی CLI `--no-think`، گارد قیمت `ProductItem`، بازپرسی ۵۰۰→۵۰۰٬۰۰۰، sync رسمی و ingest-voice."""
+    import base64
+
+    import httpx
+    from fastapi.testclient import TestClient
+    from pydantic import ValidationError
+    from sqlalchemy import select
+    from typer.testing import CliRunner
+
+    import peyja.db as db_mod
+    from apps.api.main import app as fastapi_app
+    from apps.cli.main import app as cli_app
+    from peyja.config import get_settings
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.extract.pipeline import ExtractionPipeline, format_validation_retry_reason
+    from peyja.extract.schema import SafeProductExtraction
+    from peyja.loop.dispatcher import hydrate_and_extract_official_page, ingest_official_posts_event
+    from peyja.models import MediaFile, Offer, Page
+    from peyja.provider.llm import _probe_png_data_uri
+
+    db_path = tmp_path / "day2_sync.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path / "media"))
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+
+    # ۱) گارد قیمت ProductItem + پیام راهنمای ۵۰۰ ← ۵۰۰٬۰۰۰
+    with pytest.raises(ValidationError):
+        SafeProductExtraction.model_validate(
+            {
+                "extraction_successful": True,
+                "category": "makeup",
+                "products": [{"name_fa": "رژلب", "price_toman": 500}],
+            }
+        )
+    hint = format_validation_retry_reason(ValueError("price_toman=500 خارج از بازه‌ی معقول است"))
+    assert "500000" in hint
+
+    # ۲) تست `vlm-probe --chat-test --vision-test --no-think` در CLI
+    seen_payloads: list[dict[str, Any]] = []
+
+    async def _fake_probe(**kwargs: Any) -> dict[str, Any]:
+        seen_payloads.append(kwargs)
+        return {
+            "diagnosis_code": "ok",
+            "reachable": True,
+            "chat_test_ok": True,
+            "vision_test_ok": True,
+            "enable_thinking": kwargs.get("enable_thinking"),
+        }
+
+    monkeypatch.setattr("peyja.provider.llm.diagnose_llm_connectivity", _fake_probe)
+    cli_res = CliRunner().invoke(
+        cli_app, ["vlm-probe", "--chat-test", "--vision-test", "--no-think"]
+    )
+    assert cli_res.exit_code == 0, cli_res.output
+    assert seen_payloads and seen_payloads[0]["enable_thinking"] is False
+
+    # ۳) تست بازپرسی خودکار وقتی مدل ابتدا price_toman=500 برمی‌گرداند و در تلاش دوم 500000 می‌دهد
+    class _RetryAi:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def health(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def chat(self, messages: list[dict[str, Any]], temperature: float = 0.0) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                return json.dumps(
+                    {
+                        "extraction_successful": True,
+                        "product_name": "رژلب مای",
+                        "category": "makeup",
+                        "brand": "مای",
+                        "price_toman": 500,
+                        "stock_state": "in_stock",
+                        "confidence": 0.9,
+                    },
+                    ensure_ascii=False,
+                )
+            assert "500000" in str(messages[-1]["content"])
+            return json.dumps(
+                {
+                    "extraction_successful": True,
+                    "product_name": "رژلب مای",
+                    "category": "makeup",
+                    "brand": "مای",
+                    "price_toman": 500000,
+                    "stock_state": "in_stock",
+                    "confidence": 0.92,
+                },
+                ensure_ascii=False,
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    async def _run() -> None:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            retry_ai = _RetryAi()
+            ext = await ExtractionPipeline(s, ai=retry_ai)._vlm_extract_raw(
+                "قیمت رژلب مای ۵۰۰ تومن"
+            )
+            assert ext is not None and ext.price_toman == 500_000
+            assert retry_ai.calls == 2
+
+            # ۴) ingest_official_posts_event + hydrate_and_extract_official_page با دانلود تصویر + Qwen-VL
+            pg = Page(username="mmohebbi111", source="official", account_id="acc-mm-1")
+            s.add(pg)
+            await s.flush()
+            sync_out = await ingest_official_posts_event(
+                s,
+                {
+                    "event_type": "action.list_posts",
+                    "account_id": "acc-mm-1",
+                    "data": {
+                        "posts": [
+                            {
+                                "id": "post-mm-1",
+                                "caption": "تینت جدید بدون قیمت در کپشن",
+                                "media_url": "https://cdn.example.invalid/tint.png",
+                            }
+                        ]
+                    },
+                },
+            )
+            assert sync_out is not None and sync_out["archived"] == 1
+            await s.commit()
+            pid = int(sync_out["page_id"])
+
+        png_bytes = base64.b64decode(_probe_png_data_uri().split(",", 1)[1])
+
+        class _MockMediaClient:
+            async def get(self, url: str) -> Any:
+                req = httpx.Request("GET", url)
+                return httpx.Response(200, content=png_bytes, request=req)
+
+        class _VisionAi:
+            async def health(self) -> dict[str, Any]:
+                return {"ok": True}
+
+            async def chat(self, messages: list[dict[str, Any]], temperature: float = 0.0) -> str:
+                return json.dumps(
+                    {
+                        "extraction_successful": True,
+                        "title_fa": "تینت لب اتود هاوس",
+                        "product_name": "تینت لب",
+                        "category": "makeup",
+                        "brand": "اتود هاوس",
+                        "price_toman": 420000,
+                        "stock_state": "in_stock",
+                        "confidence": 0.9,
+                    },
+                    ensure_ascii=False,
+                )
+
+            async def aclose(self) -> None:
+                return None
+
+        hyd = await hydrate_and_extract_official_page(
+            pid, ai_override=_VisionAi(), archiver_client=_MockMediaClient()
+        )
+        assert hyd["archived_files"] == 1
+        assert hyd["used_vlm"] is True
+
+        async with factory() as s:
+            mfs = (await s.execute(select(MediaFile))).scalars().all()
+            assert len(mfs) == 1
+            offers = (await s.execute(select(Offer))).scalars().all()
+            assert any(o.price_minor == 420_000 for o in offers)
+
+    asyncio.run(_run())
+
+    # ۵) تست API `/api/seller/ingest-voice` با عکس چندمحصوله + گارد base64 خراب
+    class _MultiPhotoVlm:
+        async def health(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def chat(self, messages: list[dict[str, Any]], temperature: float = 0.0) -> str:
+            return json.dumps(
+                {
+                    "extraction_successful": True,
+                    "category": "skincare",
+                    "products": [
+                        {
+                            "name_fa": "سرم نیاسینامید",
+                            "brand": "اوردینری",
+                            "category": "skincare",
+                            "price_toman": 650000,
+                        },
+                        {
+                            "name_fa": "تونر گلیکولیک",
+                            "brand": "اوردینری",
+                            "category": "skincare",
+                            "price_toman": 790000,
+                        },
+                    ],
+                    "confidence": 0.91,
+                },
+                ensure_ascii=False,
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr("apps.api.seller.get_ai_provider", lambda: _MultiPhotoVlm())
+    with TestClient(fastapi_app) as client:
+        bad = client.post(
+            "/api/seller/ingest-voice",
+            json={"page_id": 1, "image_base64": "not!valid!b64!"},
+        )
+        assert bad.status_code == 400
+
+        ok_res = client.post(
+            "/api/seller/ingest-voice",
+            json={
+                "page_id": 1,
+                "image_base64": _probe_png_data_uri(),
+                "image_ext": "png",
+                "default_on_hand": 7,
+                "auto_confirm": True,
+            },
+        )
+        assert ok_res.status_code == 200, ok_res.text
+        body = ok_res.json()
+        assert body["ok"] is True and body["used_vlm"] is True and body["created"] == 2
+        assert body["items"][0]["price_toman"] == 650_000
+        assert body["items"][1]["on_hand"] == 7
+
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None

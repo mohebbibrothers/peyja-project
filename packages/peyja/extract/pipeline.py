@@ -108,7 +108,7 @@ VLM_SYSTEM_PROMPT = (
     "`brand` و `product_name`ِ نخستین/غالب‌ترین محصول را پر کن؛ تک‌محصوله = `products` خالی.\n\n"
     "## قواعدِ قیمتِ ایرانی (دانشِ بحرانی)\n"
     "- «X/YY» = X میلیون و Y صدمِ میلیون ⇒ «۴/۸۰» = 4800000\n"
-    "- عددِ ۳رقمیِ بدونِ واحد = هزارتایی ⇒ «۵۵۰» یا «۵۵۰💸» = 550000\n"
+    "- عددِ ۳رقمی (بدونِ واحد یا همراهِ «تومن/تومان») = هزارتایی در عرف آرایشی ⇒ «۵۰۰ تومن» = 500000 و «۵۵۰💸» = 550000\n"
     "- «از ۹۰۰ به ۷۵۰» ⇒ old=900000 و price=750000\n"
     "- «توافقی/دایرکت برای قیمت/کلمهٔ X کامنت کن» ⇒ price=null و stock_state=on_request\n\n"
     "## دام‌ها (این‌ها را هرگز اشتباه نگیر)\n"
@@ -1191,7 +1191,9 @@ class ExtractionPipeline:
                 messages.append(
                     {
                         "role": "user",
-                        "content": VLM_RETRY_PROMPT.format(reason=str(e)[:500]),
+                        "content": VLM_RETRY_PROMPT.format(
+                            reason=format_validation_retry_reason(e)[:500]
+                        ),
                     }
                 )
         return None
@@ -1495,6 +1497,20 @@ def build_canonical_key(
     cat = _fold_fa(category or "").strip() or "any"
     raw_key = f"{cat}|{br}|{pn}"
     return re.sub(r"\s+", " ", raw_key)[:155]
+
+
+def format_validation_retry_reason(err: Exception) -> str:
+    """تبدیل خطای اعتبارسنجی اسکیما به راهنمای دقیق فارسی (مثلاً عددِ ۳رقمیِ تومان بدون سه‌صفر)."""
+    msg = str(err)[:450]
+    m = re.search(r"price_toman=(\d+)", msg)
+    if m and 10 <= int(m.group(1)) < 1_000:
+        val = int(m.group(1))
+        return (
+            f"{msg}\n"
+            f"تذکر مهم: قیمت {val} بسیار کمتر از حداقل معقول است. در عرف آرایشی ایران «{val} تومن» "
+            f"معادل {val * 1000} تومان است (اگر قیمت به هزار تومان بود سه صفر اضافه کن، وگرنه اگر عدد حجم/شید بود null بگذار)."
+        )
+    return msg
 
 
 def _defensive_parse(text: str) -> dict[str, Any]:

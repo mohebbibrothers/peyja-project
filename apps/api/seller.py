@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import html
+import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
@@ -86,6 +89,19 @@ class DeclaredIngestReq(BaseModel):
     default_on_hand: int | None = Field(default=None, ge=0, le=100_000)
     auto_confirm: bool = False
     reviewer: str = "seller_declared"
+
+
+class VoiceIngestReq(BaseModel):
+    page_id: int = 1
+    items_text: str | None = Field(default=None, max_length=4000)
+    audio_base64: str | None = None
+    audio_ext: Literal["ogg", "mp3", "wav", "m4a", "webm"] = "ogg"
+    image_base64: str | None = None
+    image_ext: Literal["jpg", "jpeg", "png", "webp"] = "jpg"
+    default_on_hand: int | None = Field(default=None, ge=0, le=100_000)
+    auto_confirm: bool = False
+    use_llm: bool = True
+    reviewer: str = "seller_voice"
 
 
 class BulkVerifyDecision(BaseModel):
@@ -355,9 +371,11 @@ async def get_system_llm_probe(
     reload_env: bool = Query(default=False),
     chat_test: bool = Query(default=False),
     vision_test: bool = Query(default=False),
+    enable_thinking: bool | None = Query(default=None),
 ) -> dict[str, Any]:
     """آزمون زنده اتصال این سرور (مثل هاست cPanel) به Qwen محلی/پروکسی و عیب‌یابی خودکار."""
     return await diagnose_llm_connectivity(
+        enable_thinking=enable_thinking,
         run_chat_test=chat_test,
         run_vision_test=vision_test,
         reload_settings=reload_env,
@@ -734,10 +752,11 @@ table{{width:100%;border-collapse:collapse;font-size:.84rem}} th,td{{text-align:
       <div id="sync-out" class="muted" style="margin:.4rem 0"></div>
       {cat_rows}
     </div>
-    <div class="card"><h3>🎙️ ورود سریع اعلام‌محور (Path B — بدون نیاز به اینستاگرام)</h3>
-      <p class="muted">لیست کالاها و قیمت را خط‌به‌خط وارد کنید (مثلاً: سرم ویتامین سی گارنیر ۵۴۰ هزار تومان):</p>
+    <div class="card"><h3>🎙️ ورود سریع اعلام‌محور (Path B — عکس/صوت/متن بدون نیاز به اینستاگرام)</h3>
+      <p class="muted">متن، ویس یا عکسِ کالا را وارد کنید تا مستقیم با Qwen-VL وارد کاتالوگ شود:</p>
       <textarea id="dec-txt" placeholder="تینت لب کاتینکا قیمت ۳۲۰ هزار تومان&#10;ضدآفتاب سنتلا قیمت ۷۸۰ هزار تومان"></textarea>
-      <div style="display:flex;gap:.5rem;margin-top:.5rem">
+      <div style="display:flex;gap:.5rem;margin-top:.5rem;flex-wrap:wrap;align-items:center">
+        <input id="dec-img" type="file" accept="image/*" style="max-width:220px">
         <input id="dec-stock" type="number" placeholder="موجودی اولیه (مثلاً ۵)" style="max-width:170px">
         <button class="ok" onclick="submitDeclared()">ثبت فوری در کاتالوگ</button>
       </div>
@@ -814,7 +833,8 @@ async function ansGap(id){{const txt=document.getElementById('ka-'+id).value.tri
 async function askCop(preset){{const el=document.getElementById('cop-q');if(preset)el.value=preset;const msg=el.value.trim();if(!msg)return;const useLlm=document.getElementById('cop-llm').checked;document.getElementById('cop-out').textContent='در حال تحلیل...';const r=await fetch('/api/seller/copilot',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,message:msg,use_llm:useLlm}})}});const d=await r.json();document.getElementById('cop-out').textContent=d.reply_fa||JSON.stringify(d);}}
 async function saveSku(id,act){{const pv=document.getElementById('cp-'+id).value;const sv=document.getElementById('cs-'+id).value;await fetch('/api/seller/catalog/bulk-verify',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,decisions:[{{product_id:id,action:act,price_toman:pv?parseInt(pv,10):null,on_hand:sv!==''?parseInt(sv,10):null}}]}})}});location.reload();}}
 async function syncPending(){{document.getElementById('sync-out').textContent='در حال استخراج از پست‌های خام با Qwen-VL...';const r=await fetch('/api/seller/catalog/sync-pending',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID}})}});const d=await r.json();document.getElementById('sync-out').textContent='پردازش شد: '+(d.processed||0)+' پست | محصول جدید: '+(d.products||0)+' (VLM='+d.used_vlm+')';if((d.products||0)>0)location.reload();}}
-async function submitDeclared(){{const txt=document.getElementById('dec-txt').value.trim();if(!txt)return;const st=document.getElementById('dec-stock').value;const r=await fetch('/api/seller/ingest-declared',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,items_text:txt,default_on_hand:st!==''?parseInt(st,10):null}})}});const d=await r.json();document.getElementById('dec-out').textContent='ثبت شد: '+d.created+' جدید، '+d.merged+' به‌روزرسانی.';}}
+function _readB64(f){{return new Promise((res,rej)=>{{const r=new FileReader();r.onload=()=>res(String(r.result||''));r.onerror=rej;r.readAsDataURL(f);}});}}
+async function submitDeclared(){{const txt=document.getElementById('dec-txt').value.trim();const f=(document.getElementById('dec-img').files||[])[0];if(!txt&&!f)return;const st=document.getElementById('dec-stock').value;document.getElementById('dec-out').textContent='در حال پردازش...';let res;if(f){{const imgB64=await _readB64(f);const ext=(f.name.split('.').pop()||'jpg').toLowerCase();res=await fetch('/api/seller/ingest-voice',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,items_text:txt||null,image_base64:imgB64,image_ext:['jpg','jpeg','png','webp'].includes(ext)?ext:'jpg',default_on_hand:st!==''?parseInt(st,10):null}})}});}}else{{res=await fetch('/api/seller/ingest-declared',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,items_text:txt,default_on_hand:st!==''?parseInt(st,10):null}})}});}}const d=await res.json();document.getElementById('dec-out').textContent='ثبت شد: '+(d.created||0)+' جدید، '+(d.merged||0)+' به‌روزرسانی.';}}
 async function runRecovery(dry){{const r=await fetch('/api/seller/recovery/dispatch',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,dry_run:dry}})}});const d=await r.json();document.getElementById('rec-out').textContent=JSON.stringify(d,null,2);}}
 async function suggestCampaigns(){{document.getElementById('growth-out').textContent='در حال طراحی کمپین...';const r=await fetch('/api/seller/campaigns/suggest',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID}})}});const d=await r.json();document.getElementById('growth-out').textContent=(d.campaigns||[]).map(c=>c.title+'\\n'+c.story_copy_fa).join('\\n\\n')||'کالای قیمت‌دار کافی برای کمپین ثبت نشده است.';}}
 async function optimizeCaptions(){{document.getElementById('growth-out').textContent='در حال بازنویسی کپشن‌ها...';const r=await fetch('/api/seller/captions/optimize',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,use_llm:true}})}});const d=await r.json();document.getElementById('growth-out').textContent=(d.items||[]).map(it=>it.title_fa+'\\n'+it.optimized_caption_fa).join('\\n\\n')||'همه محصولات قیمت صریح دارند.';}}
@@ -841,6 +861,75 @@ async def post_ingest_declared(req: DeclaredIngestReq) -> dict[str, Any]:
         )
         await session.commit()
     return {"ok": True, **res}
+
+
+def _decode_b64_payload(raw_b64: str, max_bytes: int = 8 * 1024 * 1024) -> bytes:
+    cleaned = raw_b64.split(",", 1)[-1].strip() if "," in raw_b64 else raw_b64.strip()
+    if len(cleaned) > (max_bytes * 4) // 3 + 64:
+        raise HTTPException(status_code=413, detail="اندازه فایل ارسالی بیش از سقف ۸ مگابایت است.")
+    try:
+        data = base64.b64decode(cleaned, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="داده base64 نامعتبر است.") from exc
+    if not data or len(data) > max_bytes:
+        raise HTTPException(status_code=400, detail="فایل خالی یا بزرگ‌تر از حد مجاز است.")
+    return data
+
+
+@router.post("/api/seller/ingest-voice")
+async def post_ingest_voice(req: VoiceIngestReq) -> dict[str, Any]:
+    """ورود چندوجهی کاتالوگ در ۲ دقیقه (مسیر B): متن + ویس (ASR) + عکس محصول (Qwen-VL)."""
+    if not (req.items_text or req.audio_base64 or req.image_base64):
+        raise HTTPException(
+            status_code=400, detail="حداقل یکی از متن، صوت یا تصویر محصول باید ارسال شود."
+        )
+    await ensure_schema()
+
+    ai_prov: Any = None
+    if req.use_llm and req.image_base64:
+        cand = get_ai_provider()
+        if isinstance(cand, OpenAICompatProvider):
+            h = await cand.health()
+            if h.get("ok"):
+                ai_prov = cand
+            else:
+                await cand.aclose()
+        else:
+            ai_prov = cand
+
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            audio_p: Path | None = None
+            img_paths: list[Path] | None = None
+            if req.audio_base64:
+                audio_bytes = _decode_b64_payload(req.audio_base64)
+                audio_p = tmp / f"voice.{req.audio_ext}"
+                audio_p.write_bytes(audio_bytes)
+            if req.image_base64:
+                img_bytes = _decode_b64_payload(req.image_base64)
+                img_p = tmp / f"photo.{req.image_ext}"
+                img_p.write_bytes(img_bytes)
+                img_paths = [img_p]
+
+            factory = get_session_factory()
+            async with factory() as session:
+                res = await ingest_seller_declared(
+                    session,
+                    req.page_id,
+                    items_text=req.items_text,
+                    audio_path=audio_p,
+                    image_paths=img_paths,
+                    default_on_hand=req.default_on_hand,
+                    auto_confirm=req.auto_confirm,
+                    reviewer=req.reviewer,
+                    ai=ai_prov,
+                )
+                await session.commit()
+        return {"ok": True, "used_vlm": ai_prov is not None, **res}
+    finally:
+        if ai_prov is not None and hasattr(ai_prov, "aclose"):
+            await ai_prov.aclose()
 
 
 @router.get("/api/seller/finance")
