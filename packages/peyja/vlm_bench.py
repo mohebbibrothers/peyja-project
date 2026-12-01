@@ -396,6 +396,39 @@ def _head_to_head(
     return {"vlm_wins": vlm_wins, "offline_wins": offline_wins, "both_wrong": both_wrong}
 
 
+def _hybrid_regressions(
+    todo: list[dict[str, Any]],
+    hybrid_preds: dict[str, dict[str, Any]],
+    offline_preds: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """پیدا کردن نمونه‌هایی که آفلاین درست بوده ولی ترکیب hybrid خراب کرده است (قانون ۵)."""
+    from peyja.evals import _product_match, price_within_tolerance
+
+    regs: list[dict[str, Any]] = []
+    for s in todo:
+        sid = str(s["id"])
+        hp = hybrid_preds.get(sid, {})
+        op = offline_preds.get(sid, {})
+        reasons: list[str] = []
+        if _cat_ok(s, op) and not _cat_ok(s, hp):
+            reasons.append(f"cat:{op.get('category')}->{hp.get('category')}")
+        if price_within_tolerance(s.get("price_toman"), op.get("price_toman")) and not (
+            price_within_tolerance(s.get("price_toman"), hp.get("price_toman"))
+        ):
+            reasons.append(f"price:{op.get('price_toman')}->{hp.get('price_toman')}")
+        if s.get("product_name"):
+            g_n = {"name": s["product_name"], "brand": None}
+            if _product_match(g_n, op) and not _product_match(g_n, hp):
+                reasons.append(f"name:{op.get('product_name')}->{hp.get('product_name')}")
+        if s.get("brand"):
+            g_b = {"name": None, "brand": s["brand"]}
+            if _product_match(g_b, op) and not _product_match(g_b, hp):
+                reasons.append(f"brand:{op.get('brand')}->{hp.get('brand')}")
+        if reasons:
+            regs.append({"id": sid, "reasons": reasons})
+    return regs
+
+
 async def run_vlm_benchmark(
     samples: list[dict[str, Any]],
     out_path: Path,
@@ -522,6 +555,7 @@ async def run_vlm_benchmark(
         "thinking_calls": think_calls,
     }
     diffs = _head_to_head(todo, eval_preds, offline_preds)
+    hyb_regs = _hybrid_regressions(todo, hybrid_preds, offline_preds)
     target_report = report_path or (out_path.parent / "vlm-report.md")
 
     report = {
@@ -540,7 +574,9 @@ async def run_vlm_benchmark(
             "vlm_wins": len(diffs["vlm_wins"]),
             "offline_wins": len(diffs["offline_wins"]),
             "both_wrong": len(diffs["both_wrong"]),
+            "hybrid_regressions": len(hyb_regs),
         },
+        "hybrid_regressions": hyb_regs,
         "out": str(out_path),
         "report_path": str(target_report),
     }
@@ -627,6 +663,12 @@ def _write_report_md(
                     f"VLM={r['vlm_cat']}/{r['vlm_price']} · «{r['caption']}»"
                 )
 
+    hyb_regs = report.get("hybrid_regressions") or []
+    if hyb_regs:
+        lines += ["", f"### افت‌های ترکیب ترکیبی نسبت به آفلاین ({len(hyb_regs)})"]
+        for hr in hyb_regs:
+            lines.append(f"- `{hr.get('id')}`: {', '.join(hr.get('reasons') or [])}")
+
     if failed_entries:
         lines += ["", f"## شکست‌های فنی / پارس ({len(failed_entries)})"]
         for fe in failed_entries:
@@ -634,7 +676,7 @@ def _write_report_md(
 
     lines += [
         "",
-        "> نکته‌ی قانون ۵: تا پیش از holdout (بچ ۲)، این‌ها روی **dev** هستند؛ عددِ رسمی با holdout می‌آید.",
+        "> نکته‌ی قانون ۵: `samples.json` و `batch2` روی **dev** هستند؛ نمره‌ی رسمی روی هولدآوتِ دیده‌نشده (`Batch-3` / `Batch-4`) قفل است.",
         "",
     ]
     rp.parent.mkdir(parents=True, exist_ok=True)

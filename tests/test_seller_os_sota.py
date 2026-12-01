@@ -1278,6 +1278,153 @@ def test_upstream_readtimeout_diagnosis_health_retry_and_nested_official_webhook
     assert (
         out2["db_observability"]["recent_webhooks"][0]["event_id"] == "action_list_posts_nested_1"
     )
+    assert out2["db_observability"]["recent_webhooks"][0]["payload_summary"]["posts_detected"] == 1
+
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+
+
+def test_hybrid_fusion_zero_regression_multimodal_and_webhook_forensics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ضدافت هیبرید (دسته/نام/برند) + پشتیبانی چندوجهی + خطایابی وب‌هوک خالی و گراف."""
+    from typer.testing import CliRunner
+
+    from apps.cli.main import app as cli_app
+    from peyja.extract.catalog import canonical_brand
+    from peyja.extract.pipeline import ExtractionPipeline, hybrid_fuse_dict
+    from peyja.loop.dispatcher import _extract_posts_list
+    from peyja.models import WebhookEvent
+    from peyja.vlm_bench import _hybrid_regressions
+
+    # ۱) محافظت از نام کاتالوگی، برند و دسته‌ی صریح در برابر نویز VLM (مطابق یافته‌های زنده cPanel)
+    assert canonical_brand("ساردل پاریس") == "Sardel Paris"
+    cap_dove = "بهترین روتین 😍 مام قارچی داو / اسپری داو / لوسیون بدن #آرایش #بهداشتی"
+    off_dove = ExtractionPipeline.extract_signals_fa(cap_dove)
+    fused_dove = hybrid_fuse_dict(
+        cap_dove,
+        off_dove,
+        {
+            "id": "g58",
+            "category": "skincare",
+            "brand": "برند متفرقه",
+            "product_name": "لوسیون بدن",
+            "abstained": False,
+            "products": [],
+        },
+    )
+    assert fused_dove["category"] == "deo_fragrance"
+    assert fused_dove["brand"] == "داو"
+    assert fused_dove["product_name"] == "مام قارچی"
+
+    # ۲) BB کرم نباید کل جمله شود و نباید با VLM به سی سی کرم تغییر کند
+    cap_bb = "❓هنوز نمی‌دونی BB کرم بگیری یا CC کرم؟ #فارماسی"
+    off_bb = ExtractionPipeline.extract_signals_fa(cap_bb)
+    assert off_bb["product_name"] == "bb کرم"
+    fused_bb = hybrid_fuse_dict(
+        cap_bb,
+        off_bb,
+        {
+            "id": "g49",
+            "category": "makeup",
+            "brand": "Farmasi",
+            "product_name": "سی سی کرم",
+            "abstained": False,
+            "products": [],
+        },
+    )
+    assert fused_bb["product_name"] == "bb کرم"
+    assert fused_bb["brand"] == "فارماسی"
+
+    # ۳) پست غیرمحصولی بدون برند/محصول حتی اگر VLM بدون مشخصات حدس بزند None می‌ماند؛
+    #    ولی در پست تصویریِ دارای محصول واقعی از عکس (مثل ریمل اسنس) VLM آزاد است دسته و نام بسازد!
+    cap_meme = "بنظرم پوست این دخترا خیلی بهتر از سری قبل بود #مراقبت_پوست #عشق_ابدی"
+    off_meme = ExtractionPipeline.extract_signals_fa(cap_meme)
+    assert (
+        hybrid_fuse_dict(
+            cap_meme,
+            off_meme,
+            {"id": "g73", "category": "skincare", "brand": None, "product_name": None},
+        )["category"]
+        is None
+    )
+
+    cap_photo = "جدید شارژ شد 😍 #روتین_پوستی #مراقبت_پوست"
+    off_photo = ExtractionPipeline.extract_signals_fa(cap_photo)
+    fused_photo = hybrid_fuse_dict(
+        cap_photo,
+        off_photo,
+        {
+            "id": "mm1",
+            "category": "makeup",
+            "brand": "اسنس",
+            "product_name": "ریمل",
+            "price_toman": 550000,
+            "abstained": False,
+            "products": [],
+        },
+    )
+    assert fused_photo["category"] == "makeup"
+    assert fused_photo["brand"] == "اسنس"
+    assert fused_photo["product_name"] == "ریمل"
+
+    # رگرسیون‌یاب قانون ۵ روی حالت سالم باید خالی باشد
+    assert (
+        _hybrid_regressions(
+            [
+                {
+                    "id": "g58",
+                    "category": "deo_fragrance",
+                    "brand": "داو",
+                    "product_name": "مام قارچی",
+                }
+            ],
+            {"g58": fused_dove},
+            {"g58": off_dove},
+        )
+        == []
+    )
+
+    # ۴) بازگشایی ساختار Graph edges/node و مشاهده‌پذیری وب‌هوک خالی/خطادار در rehydrate-official
+    graph_posts = _extract_posts_list(
+        {"data": {"edges": [{"node": {"id": "g_1", "caption": "تینت ۳۲۰ تومان"}}]}}
+    )
+    assert len(graph_posts) == 1 and graph_posts[0]["id"] == "g_1"
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'empty_wh.db'}")
+    monkeypatch.setenv("QWEN_BASE_URL", "http://127.0.0.1:9/v1")
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+
+    async def _seed_failed_wh() -> None:
+        await db_mod.ensure_schema()
+        async with db_mod.get_session_factory()() as s:
+            s.add(Page(username="mmohebbi111", account_id="acc-mm2", source="official"))
+            s.add(
+                WebhookEvent(
+                    event_id="action_list_posts_err_1",
+                    account_id="acc-mm2",
+                    event_type="action.list_posts",
+                    payload={
+                        "event_type": "action.list_posts",
+                        "account_id": "acc-mm2",
+                        "data": {"success": False, "error": "Unsupported action or empty media"},
+                    },
+                )
+            )
+            await s.commit()
+
+    asyncio.run(_seed_failed_wh())
+    runner = CliRunner()
+    r = runner.invoke(cli_app, ["rehydrate-official", "--page-id", "0"])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert out["replayed_webhooks"] == 0
+    assert len(out["skipped_webhooks"]) == 1
+    assert out["skipped_webhooks"][0]["action_status"] == "failed"
+    assert "Unsupported action" in out["skipped_webhooks"][0]["action_error"]
 
     get_settings.cache_clear()
     db_mod._engine = None

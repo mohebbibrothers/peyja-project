@@ -61,7 +61,10 @@ class SafeProductExtraction(BaseModel):
 
     extraction_successful: bool = Field(
         default=True,
-        description="آیا استخراج موفق بود؟ اگر اطلاعات کافی نیست false بگذار",
+        description=(
+            "آیا پست محصول یا دسته‌ی آرایشی/بهداشتی/مراقبتی دارد؟ فقط اگر هیچ محصول یا دسته‌ی مرتبطی ندارد "
+            "(طنز نامرتبط یا معرفی مختلط کل پیج) false بگذار؛ در نبودِ قیمت، اگر کالا یا دسته هست حتماً true بگذار"
+        ),
     )
     failure_reason: str | None = Field(default=None, description="در صورت شکست، دلیل کوتاه")
     title_fa: str | None = Field(default=None, description="عنوان کوتاه فارسی محصول")

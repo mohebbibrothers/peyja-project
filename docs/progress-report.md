@@ -1,6 +1,6 @@
 # 📊 گزارش وضعیت پروژه «پیجا» + نقشه‌ی راه گام‌به‌گام
 
-**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.4-sota` — تأیید زندهٔ پیشین روی cPanel (`Qwen-VL-30B @ https://ai.aigrant.ir/v1` با `vision_test_ok=true`, `276ms`) + **عایق‌بندی خطای `ReadTimeout` بالادستی (`upstream_read_timeout` + بازتلاش `health()` + راهنمای تفکیک‌شده در `vlm-gold`), بازگشایی تودرتوی وب‌هوک `action.list_posts` (Sendbox/Graph)، مشاهده‌پذیری کامل دیتابیس در `seller-audit`, و دستور بازپخش `rehydrate-official`** با **۲۰۰ تست سبز (۷۷٫۹۰٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۲»)
+**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.5-sota` — اجرای موفقِ زنده روی cPanel (`12/12 doctor`, `vlm-probe` متن+تصویر `ok` در `437ms/475ms`, **`vlm-gold` ۹۷/۹۷ نمونه با ۰ خطای فنی در `36.7s`**) + **حذف کامل افت هیبرید (`category/name/brand` بدون رگرسیون), کاهش امتناع کاذب و صید قیمت‌های ۲-۳ رقمی در `Qwen-VL-30B`, کالبدشکافی وب‌هوک `action.list_posts` (`payload_summary`, `skipped_webhooks`, `edges/node`) و پشتیبان `--fallback-data-api`** با **۲۰۱ تست سبز (۷۸٫۰۱٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۳»)
 
 ---
 
@@ -352,6 +352,21 @@ python -m apps.cli.main doctor
   1. **`OpenAICompatProvider.health()` + `diagnose_llm_connectivity` (`packages/peyja/provider/llm.py`):** افزایش timeout پروب `/models` تا سقف ۱۲ ثانیه همراه با ۱ بار بازتلاش خودکار در `httpx.TimeoutException`؛ تشخیص دقیق `diagnosis_code="upstream_read_timeout"` هنگامی که `tcp_reachable=True` باشد ولی پاسخ HTTPS نرسد (با دستورهای مشخص تشخیص `curl -i --max-time 15`).
   2. **تفکیک راهنمای `vlm-gold` (`apps/cli/main.py`):** راهنمای WireGuard فقط برای آدرس‌های خصوصی/محلی نمایش داده می‌شود و برای دامنهٔ عمومی HTTPS راهنمای پروکسی/تونل بالادستی چاپ می‌گردد.
   3. **بازگشایی تودرتوی `action.list_posts` (`packages/peyja/loop/dispatcher.py`) + مشاهده‌پذیری و بازپخش (`apps/cli/main.py`):** افزودن `_extract_posts_list` بازگشتی در `ingest_official_posts_event`, افزودن بخش `db_observability` (تعداد `raw_items`، `media_files`، فهرست پیج‌ها و ۵ وب‌هوک اخیر) به `seller-audit`، و افزودن دستور **`rehydrate-official --page-id 0`** برای بازپخش وب‌هوک‌های ذخیره‌شدهٔ `action.list_posts`، دانلود عکس و استخراج کامل با `Qwen-VL-30B`.
+
+---
+
+## گزارش جلسه — دور ۱۳ (`v0.9.5-sota`: بنچمارک زنده `Qwen-VL-30B` روی ۹۷ نمونه + حذف رگرسیون ترکیبی + کالبدشکافی وب‌هوک `#42`)
+
+- **نتیجه‌ی اجرای زنده روی cPanel (`3d3e14e`):**
+  - `bash scripts/cpanel-sync.sh`: **`12/12 doctor` سبز**, `vlm-probe --chat-test --vision-test --no-think` هر دو موفق (`437.9ms` متن / `475.1ms` تصویر, `chat_price_toman_ok=true`).
+  - `vlm-gold --gold evals/gold-100/samples.json --no-think -j 4`: **`۹۷/۹۷` کامل (`n_failed=0`, `coverage=100%`, `36.7s`, `p50=1275ms`, `thinking_calls=0`)**، اما دو نقص مهندسیِ مهم را آشکار کرد:
+    1. **افت لایه‌ی ترکیبی (`hybrid_fuse_dict`):** با اینکه موتور آفلاین روی `dev (n=97)` به ۱۰۰٪ قیمت/نام/برند و ۹۹٪ دسته می‌رسید، در خروجی ترکیبی `category` به `95%` (`gold-020`, `gold-040`, `gold-058`, `gold-073`, `gold-022`), `name_accuracy` به `90%` و `brand_accuracy` به `97%` افت کرد.
+    2. **دو ضعف در `Qwen-VL-30B` خالص + وب‌هوک `#42`:** VLM در ۲۹/۹۷ نمونه (از جمله `gold-093` برس فلکسی، `gold-095` ANTÉROS) امتناع کرد، ۳ قیمتِ ۲-۳ رقمی صریح (`قیمت محصول:۶۹`, `125`, `53`) را `null` برگرداند، و رویداد `WebhookEvent #42` (`action.list_posts`) بدون افشای خلاصهٔ `payload` در `rehydrate-official` به `0` پست ختم شد.
+- **اصلاحات ریشه‌ای بر پایهٔ قوانین ۱ و ۴ و ۵ (`۲۰۱` تست سبز، `۷۸٫۰۱٪` پوشش، `۰` خطای `ruff`/`mypy`، کاملاً روی `dev` بدون دست‌زدن به `Batch-3`/`Batch-4`):**
+  1. **ترکیب هوشمند ضدافت (`packages/peyja/extract/pipeline.py` & `catalog.py`):** افزودن `count_specific_category_signals`, `choose_hybrid_brand`, بهبود `choose_hybrid_category` و `prefer_product_name` (برقراری تعادل قطعی: واژگان صریح `CATEGORY_MAP`/`find_brand`/`find_product_name` و پست‌های غیرمحصولی بدون مشخصات توسط VLM خراب نمی‌شوند، ولی VLM برای عکس/محصولِ دیده‌نشده و سری لاتین کاملاً آزاد می‌ماند؛ همچنین افزودن `bb کرم`/`cc کرم` و `ساردل پاریس`/`کیکو`).
+  2. **اصلاح ریشه‌ای پرامپت و اسکیمای `Qwen-VL-30B` (`schema.py` & `pipeline.py`):** تفکیک صریح `extraction_successful=false` (فقط غیرمرتبط، نه پستِ بدون قیمت)، rule شفاف اعداد ۲-۳ رقمی بعد از `قیمت محصول:` (×۱۰۰۰ ← `69000` / `125000` / `53000`), دسته‌بندیِ صریح ابزار مو (`haircare`) و دئوی بدن (`deo_fragrance` حتی زیر `#لوازم_بهداشتی`).
+  3. **ردیابیِ رگرسیونِ هیبرید (`packages/peyja/vlm_bench.py`):** افزودن `_hybrid_regressions` در گزارش و `vlm-report.md` برای دیدبانی خودکار عدم افت لایهٔ ترکیبی نسبت به آفلاین.
+  4. **کالبدشکافی کامل وب‌هوک `@mmohebbi111` (`dispatcher.py`, `crawler.py`, `apps/cli/main.py`):** افزودن `payload_summary` به `seller-audit`, لیست `skipped_webhooks` و پرچم اختیاری `--fallback-data-api` به `rehydrate-official`, پشتیبانی از ساختار گراف `edges/node` و بازیابی `ig_user_id` در `Crawler.crawl_page`.
 
 ---
 

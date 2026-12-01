@@ -60,16 +60,17 @@ VLM_SYSTEM_PROMPT = (
     "   بیشتر پست‌های یک فروشگاه آرایشی‌بهداشتی — از جمله ریلزهای شوخ («مامانمم خریدههه😂»، «POV»، «بفرست براش»)، "
     "پست‌های مراقبت/روتین پوستی («پوست زیباتر»، `#روتین_پوستی`, `#ضد_جوش`, `#مراقبت_پوست`)، "
     "مسابقه/قرعه‌کشی محصول («قرعه‌کشی سایه و رژگونه»)، نظرسنجی برند («سنتلا/فارماسی/اسنس»)، "
+    "معرفی برند یا مجموعه محصول بدون قیمت (مثل «خانه عطر ANTÉROS» یا «چرا برس فلکسی و موس مو؟»)، "
     "پست‌های «همه محصولات موجود» یا «پک آرایشی» — **همگی دسته‌ی مشخص فروشگاهی دارند (`extraction_successful=true`)**؛ "
-    "حتی اگر قیمت یا نامِ دقیقِ محصول در کپشن نیامده باشد (چون محصول در تصویر/ویدیوست).\n"
+    "حتی اگر قیمت یا نامِ دقیقِ محصول در کپشن نیامده باشد (در نبود قیمت، `price_toman=null` بگذار ولی `extraction_successful` را هرگز `false` نکن!).\n"
     "   - وقتی هشتگ‌های چند دسته کنار هم آمده‌اند، بر اساس **اکثریت شمارش** دسته‌ی غالب را انتخاب کن "
     "(مثلاً ۲ هشتگ پوستی در برابر ۱ آرایشی ← `skincare`، نه صرفاً اولین هشتگ!).\n"
     "   - **فقط و فقط** در این موارد `category: null` و `extraction_successful=false` بگذار:\n"
     "     (الف) طنز یا متن غیرمرتبط با آرایشی/پوستی بدون محصول و بدون دسته‌ی فروش («پیازای خیانت‌کار 😂🧅»، «😌😂 #فان #چالش»، "
-    "«از آنلاین‌شاپ‌های کوچک حمایت کنید» بدون محصول مشخص).\n"
+    "«از آنلاین‌شاپ‌های کوچک حمایت کنید» بدون محصول مشخص، یا مقایسه پوست شخصیت‌های سریال `#عشق_ابدی`).\n"
     "     (ب) معرفیِ کلیِ کل پیج با **تساویِ دسته‌های مختلف** یا برندینگ عمومی فروشگاه ("
     "«اینجا میاندوآبه / مهاباد...»، «زیبایی از انتخاب‌های درست شروع میشه» بدون محصول مشخص).\n"
-    "     (ج) اطلاعیه‌ی صرفِ قرعه‌کشی، مسابقه‌ی عکاسی/جایزه («عکس بگیر عطر ببر»، «گیفت کارت ۱ میلیون تومانی برای ۳ نفر»)، "
+    "     (ج) اطلاعیه‌ی صرفِ جایزه نقدی/گیفت‌کارت («گیفت کارت ۱ میلیون تومانی برای ۳ نفر»)، مسابقه عکاسی عمومی بدون معرفی کاتالوگ، "
     "تخفیف کل فروشگاه یا کد تخفیف درگاه («کد تخفیف اسنپ‌پی/ترب‌پی»، «با خرید ۱.۲۰۰.۰۰۰ تومان ۳۰۰.۰۰۰ تومان تخفیف بگیر»؛ "
     "مگر اینکه در **اسلایدهای کاروسل** یا **فریم‌های ویدیو** محصولات مشخص با نام/قیمت معرفی شده باشند!).\n"
     "۱.۵ **پست‌های چنداسلایده (کاروسل) و ویدیو/ریلز:**\n"
@@ -83,9 +84,9 @@ VLM_SYSTEM_PROMPT = (
     "۴. **دسته:** دقیقاً یکی از ۷ دسته‌ی مجاز:\n"
     "   - `skincare`: مراقبت پوست (ضدآفتاب، سرم، آبرسان، تونر، دورچشم، فیس‌واش، اسکراب، روتین پوستی، اسکین‌کر، ضدلک/ضدجوش)\n"
     "   - `makeup`: آرایشی (ریمل، رژلب، بالم لب/لیپ بالم، لیپ‌گلاس، کرم‌پودر، BB/CC کرم، سایه، رژگونه، کانسیلر، کانتور، پک/باکس آرایشی)\n"
-    "   - `deo_fragrance`: دئو و خوشبوکننده‌ی بدن (بادی اسپلش، اسپری بدن/اسپریای داو، مام، دئودورانت، ضدتعریق، لوسیون بدن)\n"
-    "   - `perfume`: عطر و ادکلن (عطر، ادکلن، ادوپرفیوم)\n"
-    "   - `haircare`: مراقبت مو (شامپو سر، نرم‌کننده، ماسک/روغن/سرم مو، پوست سر)\n"
+    "   - `deo_fragrance`: دئو و خوشبوکننده‌ی بدن (بادی اسپلش، اسپری بدن/اسپریای داو، مام قارچی، دئودورانت، ضدتعریق، لوسیون بدن — حتی اگر هشتگ `#لوازم_بهداشتی` یا `#آرایش` کنارش باشد)\n"
+    "   - `perfume`: عطر و ادکلن (عطر، ادکلن، ادوپرفیوم، معرفی خانه عطر یا کالکشن عطر)\n"
+    "   - `haircare`: مراقبت و حالت‌دهی مو (شامپو سر، نرم‌کننده، ماسک/روغن/سرم/کرم/موس مو، برس مو/برس فلکسی، اتومو/اتو مسافرتی — حتی در کنار `#لوازم_آرایشی`)\n"
     "   - `hygiene`: بهداشتیِ غیردئو (شامپو بدن، ضدعفونی، دستمال، پد بهداشتی)\n"
     "   - `other`: فقط محصول مشخصی بیرون از ۶ دسته‌ی بالا.\n"
     "۵. **نامِ محصول، برند و مشخصات (جداسازی سخت‌گیرانه):**\n"
@@ -108,9 +109,9 @@ VLM_SYSTEM_PROMPT = (
     "`brand` و `product_name`ِ نخستین/غالب‌ترین محصول را پر کن؛ تک‌محصوله = `products` خالی.\n\n"
     "## قواعدِ قیمتِ ایرانی (دانشِ بحرانی)\n"
     "- «X/YY» = X میلیون و Y صدمِ میلیون ⇒ «۴/۸۰» = 4800000\n"
-    "- عددِ زیر ۱٬۰۰۰ کنارِ «تومن/تومان» یا بدونِ واحد (در عرفِ آرایشی ایران) = هزارتایی ⇒ «۵۰۰ تومن» = 500000 و «۵۵۰💸» = 550000 (هرگز `500` یا `550` نگذار!)\n"
+    "- عددِ زیر ۱٬۰۰۰ کنارِ «تومن/تومان»، «قیمت/قیمت محصول:»، یا «💸/💰» حتی بدونِ واحدِ تومان (در عرفِ آرایشی ایران) = هزارتایی ⇒ «۵۰۰ تومن» = 500000، «۵۵۰💸» = 550000، «قیمت محصول:۶۹» = 69000، «قیمت محصول:125» = 125000 و «قیمت محصول: 53» = 53000 (هرگز `69` یا `500` نگذار و به جای آن `null` هم نگذار!)\n"
     "- «از ۹۰۰ به ۷۵۰» ⇒ old=900000 و price=750000\n"
-    "- «توافقی/دایرکت برای قیمت/کلمهٔ X کامنت کن» ⇒ price=null و stock_state=on_request\n\n"
+    "- «توافقی/دایرکت برای قیمت/کلمهٔ X کامنت کن» (وقتی عددی کنار «قیمت» نیست) ⇒ price=null و stock_state=on_request\n\n"
     "## دام‌ها (این‌ها را هرگز اشتباه نگیر)\n"
     '- «حجم 250mil» ⇒ حجم است (volume_ml=250, sizes=["250"])، قیمت نیست.\n'
     "- «۲۴ ساعت ماندگاری» ⇒ عددِ زمانی است، قیمت نیست و شید هم نیست.\n"
@@ -162,6 +163,14 @@ VLM_SYSTEM_PROMPT = (
     '{"name_fa": "اسنس", "category": "skincare", "brand": "نامبوزین"}, '
     '{"name_fa": "ابرسان", "category": "skincare", "brand": "فارم استی"}], '
     '"price_toman": null, "stock_state": "on_request", "confidence": 0.85}\n'
+    "ورودی: «برق لب پاپیونی کاتینکا | قیمت محصول:۶۹ | سفارش:دایرکت»\n"
+    'خروجی: {"extraction_successful": true, "title_fa": "برق لب پاپیونی کاتینکا", "product_name": "برق لب پاپیونی", '
+    '"category": "makeup", "brand": "کاتینکا", "price_toman": 69000, '
+    '"stock_state": "in_stock", "products": [], "confidence": 0.92}\n'
+    "ورودی: «ANTÉROS یک خانه عطر مدرن | کالکشن Redivine از برند Anteros ترکیبی از مرکبات و گل‌ها»\n"
+    'خروجی: {"extraction_successful": true, "title_fa": "عطر آنتروس Redivine", "product_name": "عطر", '
+    '"category": "perfume", "brand": "آنتروس", "price_toman": null, '
+    '"stock_state": "unknown", "products": [], "confidence": 0.88}\n'
     "ورودی: «این فقط بخشی از محصولات پیجمه👌 دنبال محصولات آرایشی و پوستی اصل هستی سر بزن #آرایشی #بهداشتی»\n"
     'خروجی: {"extraction_successful": false, "failure_reason": "معرفی کلی پیج مختلط با تساوی آرایشی و پوستی", '
     '"category": null, "product_name": null, "brand": null, "price_toman": null, '
@@ -542,12 +551,17 @@ class ExtractionPipeline:
                 vlm
                 and (
                     vlm.products
-                    or vlm.brand
+                    or _clean_vlm_brand(vlm.brand)
                     or find_product_name(vlm.product_name or "") is not None
                 )
             ),
+            vlm_term_matches_cat=bool(
+                vlm
+                and vlm.category
+                and find_product_category(vlm.product_name or "") == vlm.category
+            ),
         )
-        brand = canonical_brand(vlm.brand if vlm else None) or find_brand(caption_text)
+        brand = choose_hybrid_brand(vlm.brand if vlm else None, find_brand(caption_text))
         colors = list(dict.fromkeys([*(vlm.colors if vlm else []), *signals.colors]))
         shades = list(dict.fromkeys([*(vlm.shades if vlm else []), *signals.shades]))
         sizes = list(dict.fromkeys([*(vlm.sizes if vlm else []), *signals.sizes]))
@@ -1292,6 +1306,101 @@ def count_category_signals(text: str) -> tuple[Counter[str], int]:
     return counts, spec_n
 
 
+def count_specific_category_signals(text: str) -> Counter[str]:
+    """شمارش غیرهمپوشان فقط برای واژگان صریح کاتالوگی (`CATEGORY_MAP` بدون خانواده‌های عمومی)."""
+    folded = _fold_fa((text or "").replace("\u200c", " "))
+    all_terms = sorted(CATEGORY_MAP.items(), key=lambda x: -len(x[0]))
+    occupied = [False] * len(folded)
+    counts: Counter[str] = Counter()
+    for term, cat in all_terms:
+        ft = _fold_fa(term)
+        for m in re.finditer(re.escape(ft), folded):
+            start, end = m.span()
+            if any(occupied[start:end]):
+                continue
+            if len(ft) <= 4:
+                before = folded[start - 1] if start > 0 else " "
+                after = folded[end:] if end < len(folded) else ""
+                if _LETTER_RE.match(before):
+                    continue
+                if (
+                    after
+                    and _LETTER_RE.match(after)
+                    and not (after[0] == "ه" and (len(after) == 1 or after[1] in "ای "))
+                    and not (
+                        after[0] == "ی" and (len(after) == 1 or not _LETTER_RE.match(after[1]))
+                    )
+                    and not (
+                        len(ft) == 4
+                        and after[0] in "متش"
+                        and (len(after) == 1 or not _LETTER_RE.match(after[1]))
+                    )
+                ):
+                    continue
+            for idx in range(start, end):
+                occupied[idx] = True
+            counts[cat] += 1
+    return counts
+
+
+_PLACEHOLDER_BRANDS = frozenset(
+    {
+        "نامشخص",
+        "ناشناخته",
+        "ندارد",
+        "بدون برند",
+        "متفرقه",
+        "سایر",
+        "other",
+        "unknown",
+        "none",
+        "null",
+        "n/a",
+        "-",
+        "—",
+    }
+)
+_PLACEHOLDER_NAMES = frozenset(
+    {
+        "محصولات آرایشی",
+        "محصولات ارایشی",
+        "محصولات پوستی",
+        "محصولات بهداشتی",
+        "لوازم آرایشی",
+        "لوازم ارایشی",
+        "لوازم بهداشتی",
+        "محصول آرایشی",
+        "محصول پوستی",
+        "محصول نامشخص",
+        "نامشخص",
+        "بدون نام",
+        "محصول بدون عنوان",
+        "محصول",
+        "کالا",
+    }
+)
+
+
+def _clean_vlm_brand(brand: str | None) -> str | None:
+    if not brand:
+        return None
+    b = " ".join(str(brand).split()).strip()
+    if not b or _fold_fa(b) in _PLACEHOLDER_BRANDS:
+        return None
+    return canonical_brand(b) or b
+
+
+def choose_hybrid_brand(vlm_brand: str | None, offline_brand: str | None) -> str | None:
+    """ترکیب برند: تطابق قطعی کپشن محفوظ می‌ماند و VLM فقط وقتی آفلاین خالی است (عکس/برند جدید) تکمیل می‌کند."""
+    v_clean = _clean_vlm_brand(vlm_brand)
+    o_clean = (canonical_brand(offline_brand) or offline_brand) if offline_brand else None
+    if o_clean:
+        if v_clean and _fold_fa(v_clean) == _fold_fa(o_clean):
+            return canonical_brand(v_clean) or o_clean
+        return o_clean
+    return v_clean
+
+
 def body_is_balanced_mixed(caption: str) -> bool:
     """آیا بدنه‌ی اصلی (پیش از هشتگ) هر دو دسته‌ی آرایشی و پوستی را هم‌وزن و بی‌نام‌محصول دارد؟"""
     body = re.sub(r"#\S+", " ", caption or "")
@@ -1326,13 +1435,17 @@ def choose_hybrid_category(
     offline_category: str | None,
     *,
     vlm_has_specific: bool,
+    vlm_term_matches_cat: bool = False,
 ) -> str | None:
-    """داوری نهایی دسته در پایپ‌لاین ترکیبی: VLM معنایی vs اکثریت غیرهمپوشان روی هشتگ‌ها."""
+    """داوری نهایی دسته در پایپ‌لاین ترکیبی: شواهد صریح کاتالوگی + اکثریت غیرهمپوشان vs VLM معنایی/تصویری."""
     if not vlm_category:
         return offline_category
-    if not vlm_has_specific:
-        counts, spec_n = count_category_signals(caption)
-        if offline_category is None:
+    counts, spec_n = count_category_signals(caption)
+    spec_counts = count_specific_category_signals(caption)
+    if offline_category is None:
+        if not vlm_has_specific:
+            if is_non_product_post(caption) or body_is_balanced_mixed(caption):
+                return None
             ranked = counts.most_common()
             if (
                 spec_n == 0
@@ -1341,8 +1454,22 @@ def choose_hybrid_category(
                 and ranked[0][1] == ranked[1][1]
             ):
                 return None
-        elif vlm_category != offline_category and counts.get(offline_category, 0) > counts.get(
-            vlm_category, 0
+        return vlm_category
+
+    if vlm_category != offline_category:
+        # ۱) اگر کپشن واژه‌ی صریحِ کاتالوگی (`CATEGORY_MAP` مثل مام قارچی/داو/اتومو) برای دسته‌ی آفلاین دارد
+        #    بیش از دسته‌ی VLM، واژگان صریح کاتالوگی برنده است.
+        if spec_counts.get(offline_category, 0) > spec_counts.get(vlm_category, 0):
+            return offline_category
+        # ۲) اگر اکثریت سیگنال‌های غیرهمپوشانِ کپشن به نفع آفلاین است و VLM فقط برداشت عمومی داشته
+        #    (نه کشفِ کالای مشخصِ هم‌دسته از عکس/ویدیو)، اکثریتِ کپشن برنده است.
+        if counts.get(offline_category, 0) > counts.get(vlm_category, 0) and not vlm_has_specific:
+            return offline_category
+        if (
+            not vlm_term_matches_cat
+            and counts.get(offline_category, 0) >= 2
+            and counts.get(vlm_category, 0) <= 1
+            and counts.get(offline_category, 0) > counts.get(vlm_category, 0)
         ):
             return offline_category
     return vlm_category
@@ -1408,18 +1535,39 @@ def clean_product_name(
 def prefer_product_name(
     vlm_name: str | None, offline_name: str | None, caption: str = ""
 ) -> str | None:
-    """نگهداشتِ نام کاتالوگی و سریِ لاتینِ محصول (ضد حذفِ نام‌هایی مثل Rose Done یا جایگزینی کلی)."""
+    """نگهداشتِ نام کاتالوگی و سریِ لاتینِ محصول (ضد حذفِ نام‌هایی مثل Rose Done یا انحراف VLM از واژگان صریح)."""
     series = find_latin_series(caption)
-    if not vlm_name:
+    v_clean = " ".join(str(vlm_name or "").split()).strip()
+    if _fold_fa(v_clean) in _PLACEHOLDER_NAMES:
+        v_clean = ""
+    if not v_clean:
         return offline_name or (f"محصول {series}" if series else None)
-    if (
+
+    explicit_term = find_product_name(caption)
+    if offline_name and explicit_term:
+        v_term = find_product_name(v_clean)
+        if (
+            (v_term is None and not re.search(r"[A-Za-z0-9]{2,}", v_clean))
+            or (
+                v_term is not None
+                and _fold_fa(v_term) != _fold_fa(explicit_term)
+                and _fold_fa(explicit_term) not in _fold_fa(v_clean)
+                and _fold_fa(v_term) not in _fold_fa(explicit_term)
+            )
+            or (len(offline_name) > len(v_clean) and _fold_fa(v_clean) in _fold_fa(offline_name))
+        ):
+            base = offline_name
+        else:
+            base = v_clean
+    elif (
         offline_name
-        and find_product_name(vlm_name) is None
-        and not re.search(r"[A-Za-z0-9]{2,}", vlm_name)
+        and find_product_name(v_clean) is None
+        and not re.search(r"[A-Za-z0-9]{2,}", v_clean)
     ):
         base = offline_name
     else:
-        base = vlm_name
+        base = v_clean
+
     if series and series.lower() not in base.lower():
         return f"{base} {series}"
     return base
@@ -1436,7 +1584,7 @@ def hybrid_fuse_dict(
     - امتناعِ آگاهانه‌ی VLM: با `should_override_vlm_abstention` سنجیده می‌شود
       (پست‌های طنز/حمایتی/معرفیِ متعادل پیج پاک می‌شوند، ولی ریلز/پست واقعی با ≥۲ سیگنالِ
       غالب یا نشانه‌ی فروش نجات پیدا می‌کند).
-    - موفقیتِ VLM: قیمتِ پرتوانِ regex + داوری اکثریتِ دسته برای مواردِ غیرخاص + حفظ نام سری لاتین.
+    - موفقیتِ VLM: قیمتِ پرتوانِ regex + داوری اکثریت و کاتالوگِ صریح + حفظ نام/برند کاتالوگی و سری لاتین.
     """
     if vlm_pred is None or vlm_pred.get("failed") or vlm_pred.get("category") == "__VLM_FAILED__":
         return offline_pred
@@ -1458,20 +1606,39 @@ def hybrid_fuse_dict(
             else (vlm_pred.get("stock_state") or offline_pred.get("stock_state") or "unknown")
         )
     )
+    v_prods_real = [
+        p
+        for p in (vlm_pred.get("products") or [])
+        if isinstance(p, dict)
+        and (
+            p.get("name_fa")
+            or p.get("product_name")
+            or p.get("brand")
+            or p.get("price_toman")
+            or p.get("category")
+        )
+    ]
+    v_brand_clean = _clean_vlm_brand(vlm_pred.get("brand"))
+    v_name_clean = " ".join(str(vlm_pred.get("product_name") or "").split()).strip()
+    if _fold_fa(v_name_clean) in _PLACEHOLDER_NAMES:
+        v_name_clean = ""
     vlm_has_spec = bool(
-        vlm_pred.get("products")
-        or vlm_pred.get("brand")
-        or find_product_name(vlm_pred.get("product_name") or "") is not None
+        v_prods_real
+        or v_brand_clean
+        or find_product_name(v_name_clean) is not None
+        or re.search(r"[A-Za-z0-9]{2,}", v_name_clean)
     )
+    vlm_term_cat = find_product_category(v_name_clean) if v_name_clean else None
     category = choose_hybrid_category(
         caption,
         vlm_pred.get("category"),
         offline_pred.get("category"),
         vlm_has_specific=vlm_has_spec,
+        vlm_term_matches_cat=bool(
+            vlm_pred.get("category") and vlm_term_cat == vlm_pred.get("category")
+        ),
     )
-    fused_brand = (
-        canonical_brand(vlm_pred.get("brand")) or vlm_pred.get("brand") or offline_pred.get("brand")
-    )
+    fused_brand = choose_hybrid_brand(vlm_pred.get("brand"), offline_pred.get("brand"))
     fused_colors = list(
         dict.fromkeys([*(vlm_pred.get("colors") or []), *(offline_pred.get("colors") or [])])
     )
@@ -1502,7 +1669,15 @@ def hybrid_fuse_dict(
         "confidence": max(float(vlm_pred.get("confidence") or 0.0), o_conf),
         "method": "hybrid",
         "abstained": False,
-        "products": vlm_pred.get("products") or offline_pred.get("products") or [],
+        "products": [
+            {
+                **p,
+                "brand": canonical_brand(p.get("brand")) or p.get("brand"),
+            }
+            for p in v_prods_real
+        ]
+        if v_prods_real
+        else (offline_pred.get("products") or []),
     }
 
 

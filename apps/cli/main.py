@@ -1940,6 +1940,7 @@ def seller_audit_cmd(
                             "event_type": w.event_type,
                             "received_at": w.received_at.isoformat() if w.received_at else None,
                             "processed_at": w.processed_at.isoformat() if w.processed_at else None,
+                            "payload_summary": _summarize_webhook_payload(w.payload),
                         }
                         for w in wh_rows
                     ],
@@ -1958,9 +1959,44 @@ def seller_audit_cmd(
     typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
 
 
+def _summarize_webhook_payload(payload: object) -> dict[str, object]:
+    """خلاصه‌ی امن ساختار payload وب‌هوک برای تشخیص دقیق (بدون افشای متن پیام یا توکن)."""
+    from peyja.loop.dispatcher import _extract_posts_list
+
+    if not isinstance(payload, dict):
+        return {"type": type(payload).__name__}
+    data = payload.get("data")
+    data_keys = sorted(data.keys())[:15] if isinstance(data, dict) else []
+    posts = _extract_posts_list(data) or _extract_posts_list(payload)
+    action_status = None
+    action_error = None
+    if isinstance(data, dict):
+        action_status = data.get("status")
+        if action_status is None and "success" in data:
+            action_status = "ok" if data.get("success") else "failed"
+        raw_err = data.get("error") or data.get("message") or data.get("detail")
+        if raw_err:
+            action_error = str(raw_err)[:180]
+    if not action_error and payload.get("error"):
+        action_error = str(payload.get("error"))[:180]
+    return {
+        "top_keys": sorted(payload.keys())[:15],
+        "data_keys": data_keys,
+        "action_status": action_status,
+        "action_error": action_error,
+        "posts_detected": len(posts),
+    }
+
+
 @app.command("rehydrate-official")
 def rehydrate_official_cmd(
     page_id: int = typer.Option(0, "--page-id", help="شناسه صفحه (۰ = خودکار صفحه رسمی)"),
+    fallback_data_api: bool = typer.Option(
+        False,
+        "--fallback-data-api",
+        help="اگر وب‌هوک action.list_posts خالی/ناموفق بود، پست‌های عمومی پیج را با Data API واکشی کن",
+    ),
+    max_media: int = typer.Option(12, "--max-media", min=1, max=60),
 ) -> None:
     """بازپخش وب‌هوک‌های action.list_posts ذخیره‌شده + دانلود عکس و بازاستخراج با Qwen-VL."""
     from sqlalchemy import func, or_, select
@@ -1978,6 +2014,8 @@ def rehydrate_official_cmd(
         replayed = 0
         ingest_archived = 0
         eff_id = page_id
+        skipped_webhooks: list[dict[str, object]] = []
+        target_username: str | None = None
         async with factory() as s:
             wh_rows = (
                 (
@@ -2003,6 +2041,15 @@ def rehydrate_official_cmd(
                         ingest_archived += int(res.get("archived") or 0)
                         if eff_id <= 0:
                             eff_id = int(res["page_id"])
+                    else:
+                        skipped_webhooks.append(
+                            {
+                                "id": wh.id,
+                                "event_id": wh.event_id,
+                                "event_type": wh.event_type,
+                                **_summarize_webhook_payload(wh.payload),
+                            }
+                        )
             if eff_id <= 0:
                 pg = (
                     (
@@ -2024,10 +2071,33 @@ def rehydrate_official_cmd(
                     )
                 if pg is not None:
                     eff_id = int(pg.id)
+                    target_username = pg.username
+            else:
+                pg = (await s.execute(select(Page).where(Page.id == eff_id))).scalar_one_or_none()
+                if pg is not None:
+                    target_username = pg.username
             await s.commit()
 
         if eff_id <= 0:
             return {"ok": False, "error": "هیچ صفحه‌ای در دیتابیس پیدا نشد"}
+
+        data_api_fallback: dict[str, object] | None = None
+        if fallback_data_api and replayed == 0 and target_username:
+            from peyja.ingest.crawler import CrawlBudgetGuard, Crawler
+            from peyja.provider.boxapi_data import BoxApiDataProvider
+
+            prov = BoxApiDataProvider()
+            try:
+                async with factory() as s_crawl:
+                    crawler = Crawler(s_crawl, prov, CrawlBudgetGuard())
+                    data_api_fallback = await crawler.crawl_page(
+                        target_username, max_media=max_media, download_media=True
+                    )
+            except Exception as exc:
+                data_api_fallback = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            finally:
+                await prov.aclose()
+
         hyd = await hydrate_and_extract_official_page(eff_id)
         async with factory() as s2:
             total_products = int(
@@ -2056,6 +2126,8 @@ def rehydrate_official_cmd(
         return {
             "ok": True,
             "replayed_webhooks": replayed,
+            "skipped_webhooks": skipped_webhooks,
+            "data_api_fallback": data_api_fallback,
             "ingest_archived_posts": ingest_archived,
             "raw_items_count": raw_cnt,
             "media_files_count": mf_cnt,

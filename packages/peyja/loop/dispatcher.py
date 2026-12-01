@@ -402,14 +402,54 @@ async def learn_from_seller_echo(
     return {"product_id": product.id, "price_toman": int(cand.value_toman)}
 
 
+_POST_HINT_KEYS = frozenset(
+    {
+        "id",
+        "media_id",
+        "shortcode",
+        "caption",
+        "text",
+        "media_url",
+        "display_url",
+        "image_url",
+        "thumbnail_url",
+        "permalink",
+        "timestamp",
+        "media_type",
+        "children",
+    }
+)
+
+
 def _extract_posts_list(data: Any, depth: int = 0) -> list[dict[str, Any]]:
     """استخراج ایمن آرایه پست‌ها از ساختارهای تودرتوی Sendbox / Graph API."""
-    if depth > 3 or data is None:
+    if depth > 4 or data is None:
         return []
     if isinstance(data, list):
-        return [p for p in data if isinstance(p, dict)]
+        posts: list[dict[str, Any]] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            node_val = item.get("node")
+            cand: dict[str, Any] = node_val if isinstance(node_val, dict) else item
+            if any(k in cand for k in _POST_HINT_KEYS):
+                posts.append(cand)
+        return posts
     if isinstance(data, dict):
-        for k in ("posts", "media", "items", "result", "response", "output", "data"):
+        for k in (
+            "posts",
+            "media",
+            "items",
+            "list",
+            "records",
+            "feed",
+            "edges",
+            "result",
+            "response",
+            "output",
+            "payload",
+            "data",
+        ):
             if k in data and data[k] is not None:
                 found = _extract_posts_list(data[k], depth + 1)
                 if found:
@@ -426,12 +466,22 @@ async def ingest_official_posts_event(
         return None
     account_id = str(payload.get("account_id") or "")
     data = payload.get("data") or {}
-    posts = _extract_posts_list(data)
-    username = str(data.get("username") or "") if isinstance(data, dict) else ""
+    posts = _extract_posts_list(data) or _extract_posts_list(payload)
+    username = str(
+        (data.get("username") if isinstance(data, dict) else None) or payload.get("username") or ""
+    )
     ig_user_id = (
-        (str(data.get("instagram_user_id") or data.get("user_id") or "") or None)
-        if isinstance(data, dict)
-        else None
+        str(
+            (
+                data.get("instagram_user_id") or data.get("user_id")
+                if isinstance(data, dict)
+                else None
+            )
+            or payload.get("instagram_user_id")
+            or payload.get("user_id")
+            or ""
+        )
+        or None
     )
     if not posts:
         return None

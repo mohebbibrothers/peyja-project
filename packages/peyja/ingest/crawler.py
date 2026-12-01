@@ -61,6 +61,9 @@ class Crawler:
             page = Page(username=profile.username, ig_user_id=profile.ig_user_id, source="data")
             self.session.add(page)
             await self.session.flush()
+        elif not page.ig_user_id and profile.ig_user_id:
+            page.ig_user_id = profile.ig_user_id
+            await self.session.flush()
 
         # پروفایل هم آرشیو می‌شود
         await self._archive(page.id, "profile", profile.ig_user_id, profile.raw)
