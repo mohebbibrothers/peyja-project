@@ -1383,7 +1383,10 @@ class ExtractionPipeline:
                     continue
                 return None
             try:
-                return SafeProductExtraction.model_validate(_defensive_parse(text))
+                parsed = SafeProductExtraction.model_validate(_defensive_parse(text))
+                return _guard_vlm_volume_price(
+                    parsed, f"{caption_text or ''}\n{video_transcript or ''}"
+                )
             except (ValidationError, ValueError) as e:
                 messages.append(
                     {
@@ -2227,8 +2230,11 @@ _VOL_SPEC_RE = re.compile(
     re.IGNORECASE,
 )
 _SPOKEN_STRIP_NUM = (
-    r"(?:یک|یه|دو|سه|چهار|چار|پنج|شش|شیش|هفت|هشت|نه|ده|یازده|دوازده|سیزده|چهارده|پانزده|پونزده|شانزده|شونزده|هفده|هجده|نوزده|"
-    r"بیست|سی|چهل|پنجاه|شصت|هفتاد|هشتاد|نود|صد|یکصد|دویست|سیصد|چهارصد|چارصد|پانصد|پونصد|ششصد|شیشصد|هفتصد|هفصد|هشتصد|نهصد|نیم)"
+    r"(?:چهارصد|چهارده|هفتصد|هشتصد|شانزده|شونزده|پانزده|پونزده|"
+    r"سیزده|دوازده|یازده|یکصد|دویست|سیصد|چارصد|پانصد|پونصد|ششصد|شیشصد|هفصد|نهصد|"
+    r"بیست|پنجاه|هفتاد|هشتاد|چهل|شصت|هفده|هجده|نوزده|"
+    r"چهار|چار|شیش|هفت|هشت|پنج|صد|نود|یک|یه|دو|سه|شش|نه|ده|سی|نیم)"
+    r"(?![\w\u0600-\u06ff])"
 )
 
 
@@ -2258,27 +2264,73 @@ def extract_pack_specs(text: str) -> dict[str, Any]:
     }
 
 
+def _guard_vlm_volume_price(res: SafeProductExtraction, source_text: str) -> SafeProductExtraction:
+    """جلوگیری از اشتباه‌گرفتن حجم («۲۲۰ میل») با میلیون («۲۲۰٬۰۰۰٬۰۰۰») توسط مدل بینایی."""
+    fa_to_en = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    norm = (source_text or "").translate(fa_to_en).replace("\u200c", " ")
+    has_million_word = bool(
+        re.search(r"(?:میلیون|میلیارد|mln|\d{1,3}\s*/\s*\d{2,3})", norm, re.IGNORECASE)
+    )
+    if has_million_word:
+        return res
+    vol_nums = {
+        int(float(m.group("val")))
+        for m in _VOL_SPEC_RE.finditer(norm)
+        if m.group("val").replace(".", "", 1).isdigit()
+    }
+    if res.volume_ml:
+        vol_nums.add(int(res.volume_ml))
+
+    def _is_vol_confusion(p: int | None) -> bool:
+        if p is None or p < 10_000_000:
+            return False
+        if p % 1_000_000 == 0 and (p // 1_000_000) in vol_nums:
+            return True
+        return p > 50_000_000
+
+    if _is_vol_confusion(res.price_toman):
+        res.price_toman = None
+        if res.stock_state == "in_stock":
+            res.stock_state = "unknown"
+    for item in res.products or []:
+        if _is_vol_confusion(item.price_toman):
+            item.price_toman = None
+            if item.stock_state == "in_stock":
+                item.stock_state = "unknown"
+    return res
+
+
 def strip_price_pack_and_volume(text: str) -> str:
     """پاک‌سازی عبارات قیمت، حجم/وزن و واحد کارتن/بسته تا نام و عنوان کاتالوگی تمیز بماند."""
     s = re.sub(r"[\u2066-\u2069\u200e\u200f]", "", text or "").replace("\u200c", " ")
-    # حذف برچسب‌های قیمتی و اعداد همراه با واحد پول (عددی و گفتاری)
     s = re.sub(
-        rf"(?:قیمتش?|بها|فقط|دونه\s*ای|هر\s*(?:عدد|دونه)|تکی|عمده)\s*[:=\-]?\s*"
-        rf"(?:[۰-۹0-9][\d۰-۹,./\s]*|{_SPOKEN_STRIP_NUM}(?:\s*و?\s*{_SPOKEN_STRIP_NUM})*)"
-        rf"(?:\s*(?:هزار|میلیون|میلیارد))?(?:\s*(?:تومانی|تومنی|تومان|تومن|تومنه|ریال|ت))?",
+        r"^(?:سلام|درود|لطفاً|لطفا|ثبت\s*کن(?:ید)?|اضافه\s*کن(?:ید)?|وارد\s*کن(?:ید)?|بزن)\s*[:،\-]?\s*",
+        "",
+        s.strip(),
+    )
+    num_tok = rf"(?:[۰-۹0-9][\d۰-۹,./]*|{_SPOKEN_STRIP_NUM})"
+    num_chain = (
+        rf"{num_tok}(?:\s*(?:هزار|میلیون|میلیارد))?"
+        rf"(?:(?:\s+و\s*|\s+){num_tok}(?:\s*(?:هزار|میلیون|میلیارد))?)*"
+    )
+    # حذف برچسب‌های قیمتی و زنجیره اعداد (مثلاً «قیمتش یک میلیون و دویست» یا «۴ میلیون و پانصد تومن»)
+    s = re.sub(
+        rf"(?:قیمتش?|به\s*قیمت|بها(?:ی)?|فقط|دونه\s*ای|هر\s*(?:عدد|دونه)|تکی|عمده)\s*[:=\-]?\s*"
+        rf"{num_chain}(?:\s*(?:تومانی|تومنی|تومان|تومن|تومنه|ریال|ت))?",
         " ",
         s,
         flags=re.IGNORECASE,
     )
     s = re.sub(
-        rf"(?<![\w\u0600-\u06ff])(?:[۰-۹0-9][\d۰-۹,./]*|{_SPOKEN_STRIP_NUM}(?:\s*و?\s*{_SPOKEN_STRIP_NUM})*)"
-        rf"(?:\s*(?:هزار|میلیون|میلیارد))+\s*(?:تومانی|تومنی|تومان|تومن|تومنه|ریال|ت)?",
+        rf"(?<![\w\u0600-\u06ff]){num_tok}(?:\s*(?:هزار|میلیون|میلیارد))+"
+        rf"(?:\s+و\s*{num_tok}(?:\s*(?:هزار|میلیون|میلیارد))?)*"
+        rf"\s*(?:تومانی|تومنی|تومان|تومن|تومنه|ریال|ت)?",
         " ",
         s,
         flags=re.IGNORECASE,
     )
     s = re.sub(
-        rf"(?<![\w\u0600-\u06ff])(?:[۰-۹0-9][\d۰-۹,./]*|{_SPOKEN_STRIP_NUM}(?:\s*و?\s*{_SPOKEN_STRIP_NUM})*)"
+        rf"(?<![\w\u0600-\u06ff]){num_chain}"
         rf"\s*(?:تومانی|تومنی|تومان|تومن|تومنه|ریال|toman|tmn|IRT|IRR)\b",
         " ",
         s,
@@ -2287,8 +2339,13 @@ def strip_price_pack_and_volume(text: str) -> str:
     # حذف عبارات بسته‌بندی و حجم/وزن (این‌ها در فیلدهای pack_unit و sizes/volume_ml ذخیره می‌شوند)
     s = _PACK_UNIT_RE.sub(" ", s)
     s = _VOL_SPEC_RE.sub(" ", s)
-    s = re.sub(r"(?:^|\s)(?:موجوده|موجود\s*شد|اومده|رسیده|داریم|میشه|قیمتش?)(?=\s|$)", " ", s)
-    s = " ".join(s.split()).strip(" -–—|/،:")
+    s = re.sub(
+        r"(?:^|\s)(?:موجوده|موجود\s*شد|موجود\s*است|اومده|رسیده|داریم|میشه|قیمتش?|ثبت\s*کن(?:ید)?|اضافه\s*کن(?:ید)?)(?=\s|$)",
+        " ",
+        s,
+    )
+    s = " ".join(s.split()).strip(" -–—|/،:.")
+    s = re.sub(r"^(?:و\s+)+|(?:\s+و)+$", "", s).strip()
     return s
 
 
@@ -2316,13 +2373,30 @@ def build_clean_title_fa(
     source_text: str,
     max_len: int = 80,
 ) -> str:
-    """ساخت عنوان تمیز کاتالوگی بدون نشت قیمت، حجم یا «یه کارتون»."""
-    clean_p = restore_fa_surface(pname, source_text) if pname else ""
+    """ساخت عنوان تمیز کاتالوگی بدون نشت قیمت، حجم یا «یه کارتون» و با حفظ صفات محصول («کولن»، «صورتی»)."""
+    clean_p = strip_price_pack_and_volume(restore_fa_surface(pname, source_text)) if pname else ""
+    first_line = source_text.split("\n")[0] if source_text else ""
+    stripped = strip_price_pack_and_volume(first_line)
+    is_concise_line = (
+        bool(stripped)
+        and "\n" not in source_text.strip()
+        and len(source_text) <= 100
+        and "#" not in source_text
+        and not any(ch in source_text for ch in ("؟", "!", "|"))
+        and 2 <= len(stripped) <= 65
+        and len(stripped.split()) <= 7
+    )
+    if is_concise_line and (
+        (clean_p and _fold_fa(clean_p) in _fold_fa(stripped))
+        or (brand and _fold_fa(brand) in _fold_fa(stripped))
+    ):
+        if brand and _fold_fa(brand) not in _fold_fa(stripped):
+            return f"{stripped} {brand}".strip()[:max_len]
+        return stripped[:max_len]
     if clean_p:
         if brand and _fold_fa(brand) not in _fold_fa(clean_p):
             return f"{clean_p} {brand}".strip()[:max_len]
         return clean_p.strip()[:max_len]
-    stripped = strip_price_pack_and_volume(source_text.split("\n")[0] if source_text else "")
     if stripped and len(stripped) >= 2:
         return stripped[:max_len]
     if brand:

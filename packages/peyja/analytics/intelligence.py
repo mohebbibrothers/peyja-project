@@ -629,7 +629,7 @@ async def suggest_smart_campaigns(
             continue
         sp = b.get("seller_price_toman")
         med = b.get("market_median_toman")
-        pos = b.get("market_position")
+        pos = b.get("position")
         if sp and (pos == "overpriced" or row.get("stale")):
             raw_pct = (
                 round(((sp - med) / sp) * 100) if (med and med < sp) else max(5, max_disc // 2)
@@ -661,8 +661,9 @@ async def suggest_smart_campaigns(
     priced_rows = [
         r for r in rows if r.get("verified") and r.get("price_toman") and not r.get("stale")
     ]
-    if len(priced_rows) >= 2:
-        a, b_sku = priced_rows[0], priced_rows[1]
+    any_priced = priced_rows or [r for r in rows if r.get("price_toman")]
+    if len(any_priced) >= 2:
+        a, b_sku = any_priced[0], any_priced[1]
         sum_p = int(a["price_toman"]) + int(b_sku["price_toman"])
         bundle_pct = min(max_disc, 10)
         bundle_p = round((sum_p * (100 - bundle_pct)) / 100 / 1000) * 1000
@@ -682,6 +683,26 @@ async def suggest_smart_campaigns(
                 ),
             }
         )
+    if not campaigns and any_priced:
+        top = any_priced[0]
+        sp = int(top["price_toman"])
+        promo_p = round((sp * (100 - max_disc)) / 100 / 1000) * 1000
+        campaigns.append(
+            {
+                "type": "first_order_flash",
+                "product_ids": [int(top["id"])],
+                "title": f"کمپین استوری و اولین خرید «{top['title_fa']}» ({max_disc}٪ تخفیف)",
+                "original_price_toman": sp,
+                "campaign_price_toman": promo_p,
+                "discount_pct": max_disc,
+                "market_median_toman": None,
+                "reason": "جذب خرید اول و افزایش تبدیل از استوری اینستاگرام در سقف مجاز تخفیف",
+                "story_copy_fa": (
+                    f"✨ پیشنهاد ویژه استوری | {top['title_fa']} فقط {promo_p:,} تومان "
+                    f"(تخفیف {max_disc}٪ برای سفارش امروز در دایرکت) 🌸"
+                ),
+            }
+        )
 
     return {
         "page_id": page_id,
@@ -698,7 +719,7 @@ async def optimize_seller_captions(
     ai: Any | None = None,
     limit: int = 5,
 ) -> dict[str, Any]:
-    """تولید کپشن استاندارد Agent-Native برای محصولات «قیمت دایرکت» یا بدون قیمت صریح."""
+    """تولید کپشن استاندارد Agent-Native برای محصولات «قیمت دایرکت» یا نیاز به بهینه‌سازی."""
     bench = await benchmark_seller_catalog(session, page_id)
     bench_map = {int(x["product_id"]): x for x in bench["items"]}
     rows = await query_catalog(session, page_id=page_id, limit=50)
@@ -707,6 +728,8 @@ async def optimize_seller_captions(
         for r in rows
         if r.get("stock_state") == "on_request" or not r.get("price_toman") or not r.get("verified")
     ][:limit]
+    if not targets and rows:
+        targets = rows[:limit]
 
     rewrites: list[dict[str, Any]] = []
     for r in targets:
@@ -725,7 +748,10 @@ async def optimize_seller_captions(
         )
         brand_part = f"برند: {r['brand']} | " if r.get("brand") else ""
         cat_part = str(r.get("category") or "beauty")
-        stock_txt = "موجود و آماده ارسال فوری" if r.get("on_hand", 1) > 0 else "تأمین سفارشی"
+        oh_val = r.get("on_hand")
+        stock_txt = (
+            "موجود و آماده ارسال فوری" if (oh_val is None or int(oh_val) > 0) else "تأمین سفارشی"
+        )
         caption_fa = (
             f"✨ {r['title_fa']}\n"
             f"{brand_part}دسته: {cat_part} | وضعیت: {stock_txt}\n"

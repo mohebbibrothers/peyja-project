@@ -706,6 +706,20 @@ def extract_video_audio(video_path: Path, out_path: Path, *, with_mp3: bool = Fa
     return None
 
 
+_AUDIO_MIME_BY_EXT: dict[str, str] = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".webm": "audio/webm",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+}
+
+_PERSIAN_ASR_PROMPT = "قیمت، تومان، تومن، هزار، میلیون، ضد آفتاب، سرم، رژ لب، تینت، کرم پودر، ریمل، آبرسان، میل، کارتن"
+
+
 async def transcribe_video_audio(
     audio_path: Path,
     *,
@@ -713,6 +727,7 @@ async def transcribe_video_audio(
     api_key: str = "",
     model: str = "whisper-1",
     language: str = "fa",
+    prompt: str = _PERSIAN_ASR_PROMPT,
     client: httpx.AsyncClient | None = None,
 ) -> str | None:
     """رونویسی گفتار فارسی از روی فایل صوتی از مسیر OpenAI-compatible `/audio/transcriptions`."""
@@ -720,11 +735,15 @@ async def transcribe_video_audio(
         return None
     url = base_url.rstrip("/") + "/audio/transcriptions"
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    ext = audio_path.suffix.lower()
+    mime = _AUDIO_MIME_BY_EXT.get(ext, "audio/wav")
     own = client is None
     c = client or httpx.AsyncClient(timeout=90.0)
     try:
-        files = {"file": (audio_path.name, audio_path.read_bytes(), "audio/wav")}
+        files = {"file": (audio_path.name, audio_path.read_bytes(), mime)}
         data = {"model": model, "language": language}
+        if prompt:
+            data["prompt"] = prompt
         resp = await c.post(url, data=data, files=files, headers=headers)
         if resp.status_code != 200:
             return None
@@ -736,6 +755,44 @@ async def transcribe_video_audio(
     finally:
         if own:
             await c.aclose()
+
+
+async def transcribe_audio_via_chat_multimodal(
+    audio_path: Path,
+    *,
+    ai: Any,
+) -> str | None:
+    """پشتیبان رونویسی فارسی از طریق `input_audio` روی مدل‌های چندوجهی سازگار (Qwen3-Omni/VL)."""
+    import base64
+
+    if not audio_path.is_file() or ai is None:
+        return None
+    ext = audio_path.suffix.lstrip(".").lower() or "wav"
+    if ext not in {"wav", "mp3", "ogg", "webm", "m4a"}:
+        ext = "wav"
+    try:
+        b64 = base64.b64encode(audio_path.read_bytes()).decode("ascii")
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "فقط متن دقیق گفتار فارسی داخل این فایل صوتی را بنویس "
+                            "(نام محصولات آرایشی، حجم به میل و قیمت به تومان بدون توضیح اضافه)."
+                        ),
+                    },
+                    {"type": "input_audio", "input_audio": {"data": b64, "format": ext}},
+                ],
+            }
+        ]
+        out = (await ai.chat(messages, temperature=0)).strip()
+        if not out or out.startswith("{") or "cannot" in out.lower() or "sorry" in out.lower():
+            return None
+        return out
+    except Exception:
+        return None
 
 
 async def process_video_item(

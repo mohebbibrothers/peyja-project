@@ -24,6 +24,7 @@ from peyja.extract.pipeline import (
     restore_fa_surface,
     strip_price_pack_and_volume,
 )
+from peyja.extract.price_parser import parse_price_fa
 from peyja.models import Evidence, Offer, Page, Product, RawItem, Variant, utcnow
 
 
@@ -41,8 +42,11 @@ async def ingest_seller_declared(
 ) -> dict[str, Any]:
     """تبدیل مستقیم ویس/عکس/لیست متنی فروشنده به کاتالوگ ساخت‌یافته با مدرک `seller_declared`."""
     transcript: str | None = None
+    asr_status = "not_needed"
+    asr_message_fa: str | None = None
+
     if audio_path is not None and Path(audio_path).is_file():
-        from peyja.ingest.video import transcribe_video_audio
+        from peyja.ingest.video import transcribe_audio_via_chat_multimodal, transcribe_video_audio
 
         settings = get_settings()
         asr_url, asr_key = settings.effective_asr_url_and_key()
@@ -53,10 +57,42 @@ async def ingest_seller_declared(
                 api_key=asr_key,
                 model=settings.asr_model,
             )
+        if not transcript and settings.qwen_base_url.strip():
+            # برخی پروکسی‌های OpenAI-compat اندپوینت whisper را روی همان پایه یا ورودی input_audio دارند
+            q_url = settings.qwen_base_url.strip().rstrip("/")
+            if q_url != (asr_url or "").rstrip("/"):
+                transcript = await transcribe_video_audio(
+                    Path(audio_path),
+                    base_url=q_url,
+                    api_key=settings.qwen_api_key.strip(),
+                    model=settings.asr_model,
+                )
+        if not transcript and ai is not None:
+            transcript = await transcribe_audio_via_chat_multimodal(Path(audio_path), ai=ai)
+
+        if transcript:
+            asr_status = "transcribed"
+        elif items_text and items_text.strip():
+            asr_status = "browser_transcript_used"
+        else:
+            asr_status = "asr_not_configured" if not asr_url else "asr_failed"
+            asr_message_fa = (
+                "برای رونویسی فایل صوتیِ ضبط‌شده روی سرور، کلید ASR_BASE_URL یا BOXAPI_AI_TOKEN لازم است؛ "
+                "اما ضبط زنده مرورگر (Chrome/Edge) متن فارسی را خودکار وارد کادر می‌کند و همین الان با Qwen پردازش می‌شود."
+                if not asr_url
+                else "سرویس تبدیل ویس به متن سرور نتوانست این فایل را رونویسی کند؛ از دکمه میکروفون زنده یا نوشتن متن استفاده کنید."
+            )
 
     combined = "\n".join(x for x in (items_text or "", transcript or "") if x.strip()).strip()
     if not combined and not image_paths:
-        return {"created": 0, "merged": 0, "items": [], "transcript": transcript}
+        return {
+            "created": 0,
+            "merged": 0,
+            "items": [],
+            "transcript": transcript,
+            "asr_status": asr_status,
+            "asr_message_fa": asr_message_fa,
+        }
 
     # تضمین وجود رکورد صفحه (سازگار با کلید خارجی Postgres/RLS در محیط تولید)
     if (await session.execute(select(Page).where(Page.id == page_id))).scalar_one_or_none() is None:
@@ -289,5 +325,118 @@ async def ingest_seller_declared(
         "created": created,
         "merged": merged,
         "transcript": transcript,
+        "asr_status": asr_status,
+        "asr_message_fa": asr_message_fa,
         "items": out_items,
+    }
+
+
+async def repair_dirty_catalog_items(
+    session: AsyncSession,
+    page_id: int | None = None,
+) -> dict[str, Any]:
+    """پاک‌سازی و اصلاح محصولات قدیمی که عنوان آلوده به «کارتون/۲۲۰ میل/قیمت» یا قیمت جعلی ۲۲۰میلیونی دارند."""
+    stmt = select(Product).where(Product.status != "rejected")
+    if page_id is not None:
+        stmt = stmt.where(Product.page_id == page_id)
+    prods = (await session.execute(stmt.order_by(Product.id.asc()))).scalars().all()
+
+    titles_cleaned = 0
+    prices_repaired = 0
+    repaired_ids: list[int] = []
+
+    for prod in prods:
+        orig_title = str(prod.title_fa or "")
+        attrs = dict(prod.attributes or {})
+        pack_meta = extract_pack_specs(orig_title)
+        vol_ml = attrs.get("volume_ml") or pack_meta.get("volume_ml")
+        changed_prod = False
+
+        # تشخیص عنوان آلوده به بسته‌بندی/حجم/قیمت («یک کارتون ... 220 میل»، «... 500 تومن»)
+        stripped = strip_price_pack_and_volume(orig_title)
+        has_dirty_token = bool(
+            pack_meta.get("pack_unit")
+            or pack_meta.get("volume_ml")
+            or any(
+                w in orig_title
+                for w in ("تومن", "تومان", "هزار", "میلیون", "دونه ای", "کارتون", "کارتن")
+            )
+        )
+        if has_dirty_token and stripped and stripped != orig_title and len(stripped) >= 2:
+            new_title = build_clean_title_fa(
+                pname=attrs.get("product_name"),
+                brand=attrs.get("brand"),
+                category=prod.category,
+                source_text=orig_title,
+            )
+            if new_title and new_title != orig_title:
+                prod.title_fa = new_title
+                attrs["product_name"] = new_title
+                changed_prod = True
+                titles_cleaned += 1
+
+        if pack_meta.get("volume_ml") and not attrs.get("volume_ml"):
+            attrs["volume_ml"] = pack_meta["volume_ml"]
+            changed_prod = True
+        if pack_meta.get("pack_unit") and not attrs.get("pack_unit"):
+            attrs["pack_unit"] = pack_meta["pack_unit"]
+            changed_prod = True
+        if pack_meta.get("pack_count") and not attrs.get("pack_count"):
+            attrs["pack_count"] = pack_meta["pack_count"]
+            changed_prod = True
+        if changed_prod:
+            prod.attributes = attrs
+
+        # بررسی قیمت‌های اشتباه ناشی از حجم («220 میل» -> 220,000,000 تومان)
+        variants = (
+            (await session.execute(select(Variant).where(Variant.product_id == prod.id)))
+            .scalars()
+            .all()
+        )
+        has_million_word = "میلیون" in orig_title or "میلیارد" in orig_title
+        parsed_from_title = parse_price_fa(orig_title).current
+        for var in variants:
+            offers = (
+                (
+                    await session.execute(
+                        select(Offer).where(Offer.variant_id == var.id).order_by(Offer.id.desc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not offers:
+                continue
+            latest = offers[0]
+            if (
+                latest.price_minor
+                and latest.price_minor >= 10_000_000
+                and not has_million_word
+                and (
+                    (vol_ml and latest.price_minor == int(vol_ml) * 1_000_000)
+                    or latest.price_minor > 50_000_000
+                )
+            ):
+                fixed_p = (
+                    parsed_from_title.value_toman
+                    if (parsed_from_title and parsed_from_title.value_toman != latest.price_minor)
+                    else None
+                )
+                latest.price_minor = fixed_p
+                if fixed_p is None:
+                    latest.stock_state = "unknown"
+                    if prod.status == "confirmed":
+                        prod.status = "candidate"
+                prices_repaired += 1
+                changed_prod = True
+
+        if changed_prod:
+            repaired_ids.append(int(prod.id))
+
+    await session.flush()
+    return {
+        "checked_products": len(prods),
+        "titles_cleaned": titles_cleaned,
+        "prices_repaired": prices_repaired,
+        "repaired_product_ids": repaired_ids,
     }

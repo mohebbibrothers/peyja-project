@@ -30,7 +30,7 @@ from peyja.commerce.trust import compute_readiness_plan, compute_trust_passport
 from peyja.config import get_settings
 from peyja.db import ensure_schema, get_session_factory
 from peyja.extract.pipeline import ExtractionPipeline
-from peyja.ingest.declared import ingest_seller_declared
+from peyja.ingest.declared import ingest_seller_declared, repair_dirty_catalog_items
 from peyja.models import (
     AgentActionAudit,
     Evidence,
@@ -132,7 +132,7 @@ class CopilotReq(BaseModel):
     page_id: int = 1
     message: str = Field(..., min_length=1, max_length=2000)
     execute_safe: bool = False
-    use_llm: bool = False
+    use_llm: bool = True
 
 
 class LlmTestReq(BaseModel):
@@ -441,13 +441,29 @@ async def post_optimize_captions(req: PageActionReq) -> dict[str, Any]:
             await ai_prov.aclose()
 
 
+@router.post("/api/seller/catalog/repair")
+async def post_repair_catalog(req: PageActionReq) -> dict[str, Any]:
+    """پاکسازی و اصلاح خودکار عناوین دارای قیمت/کارتن و حذف قیمت‌های توهمی (مثل حجم به جای میلیون)."""
+    await ensure_schema()
+    factory = get_session_factory()
+    async with factory() as session:
+        rep = await repair_dirty_catalog_items(session, req.page_id)
+        await session.commit()
+    return {"ok": True, **rep}
+
+
 @router.post("/api/seller/catalog/sync-pending")
 async def post_sync_pending_catalog(req: PageActionReq) -> dict[str, Any]:
     """اجرای فوری استخراج کاتالوگ (وب‌هوک‌های فوروارد دایرکت + بایگانی مدیا + Qwen-VL + قوانین)."""
     from sqlalchemy import or_
 
     from peyja.ingest.media import MediaArchiver, media_urls_from_raw, video_urls_from_raw
-    from peyja.loop.dispatcher import ingest_forwarded_dm_events, ingest_official_posts_event
+    from peyja.loop.dispatcher import (
+        dispatch_conversation_message_fetches,
+        extract_conversation_ids_from_payload,
+        ingest_forwarded_dm_events,
+        ingest_official_posts_event,
+    )
     from peyja.models import MediaFile, RawItem, WebhookEvent
 
     await ensure_schema()
@@ -468,6 +484,7 @@ async def post_sync_pending_catalog(req: PageActionReq) -> dict[str, Any]:
     factory = get_session_factory()
     archived_files = 0
     replayed_forwards = 0
+    fetched_threads = 0
     try:
         async with factory() as session:
             pg = (
@@ -501,6 +518,14 @@ async def post_sync_pending_catalog(req: PageActionReq) -> dict[str, Any]:
                 ):
                     await ingest_official_posts_event(session, wh.payload)
                 else:
+                    if wh.event_type == "action.conversation_conversations":
+                        cids = extract_conversation_ids_from_payload(wh.payload)
+                        eff_acc = str(wh.account_id or (pg.account_id if pg else "") or "")
+                        if cids and eff_acc:
+                            fetched = await dispatch_conversation_message_fetches(
+                                eff_acc, cids, max_threads=8
+                            )
+                            fetched_threads += int(fetched.get("requested_threads") or 0)
                     fwd_res = await ingest_forwarded_dm_events(
                         session, wh.payload, page_id=req.page_id
                     )
@@ -546,6 +571,7 @@ async def post_sync_pending_catalog(req: PageActionReq) -> dict[str, Any]:
             "page_id": req.page_id,
             "used_vlm": ai_prov is not None,
             "replayed_forwards": replayed_forwards,
+            "fetched_threads": fetched_threads,
             "archived_files": archived_files,
             **stats,
         }
@@ -556,7 +582,8 @@ async def post_sync_pending_catalog(req: PageActionReq) -> dict[str, Any]:
 
 @router.post("/api/seller/sync-official-forwards")
 async def post_sync_official_forwards(req: PageActionReq) -> dict[str, Any]:
-    """درخواست همگام‌سازی مکالمات و فورواردهای دایرکت از BoxAPI Official + پردازش وب‌هوک‌های ذخیره‌شده."""
+    """همگام‌سازی واقعی مکالمات، پیام‌ها، لاگ‌ها و فورواردهای دایرکت از BoxAPI Official."""
+    from peyja.loop.dispatcher import sync_official_logs_and_conversations
     from peyja.provider.boxapi_official import BoxApiOfficialProvider, OfficialApiError
 
     await ensure_schema()
@@ -564,6 +591,7 @@ async def post_sync_official_forwards(req: PageActionReq) -> dict[str, Any]:
     official_triggered: dict[str, Any] = {
         "conversations_requested": False,
         "posts_requested": False,
+        "logs_synced": {},
     }
     factory = get_session_factory()
     async with factory() as session:
@@ -571,6 +599,11 @@ async def post_sync_official_forwards(req: PageActionReq) -> dict[str, Any]:
             await session.execute(select(Page).where(Page.id == req.page_id))
         ).scalar_one_or_none()
         acc_id = pg.account_id if pg else None
+        if acc_id and settings.boxapi_api_key:
+            official_triggered["logs_synced"] = await sync_official_logs_and_conversations(
+                session, page_id=req.page_id, account_id=acc_id
+            )
+            await session.commit()
     if acc_id and settings.boxapi_api_key:
         prov = BoxApiOfficialProvider()
         try:

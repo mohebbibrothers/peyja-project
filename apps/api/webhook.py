@@ -25,22 +25,23 @@ _seen_events: dict[str, float] = {}
 _DEDUP_TTL = 3600.0
 _log = logging.getLogger("peyja.webhook")
 
-_schema_ready = False
+_schema_db_url: str | None = None
 
 
 async def _ensure_schema_once() -> None:
-    """ساخت schema پیش از اولین دسترسی DB — یک‌بار برای هر پروسه.
+    """ساخت schema پیش از اولین دسترسی DB — برای هر DATABASE_URL در این پروسه.
 
     تحت Passenger پل a2wsgi «lifespan» را اجرا نمی‌کند (0 mention در سورس)،
     پس تکیه‌ی صرف به startup event = خطای 500 «no such table» در محصول (تجربه‌ی واقعی).
     """
-    global _schema_ready
-    if _schema_ready:
+    global _schema_db_url
+    curr_url = get_settings().effective_database_url
+    if _schema_db_url == curr_url:
         return
     from peyja.db import ensure_schema
 
     await ensure_schema()
-    _schema_ready = True
+    _schema_db_url = curr_url
 
 
 def _prune_seen() -> None:
@@ -111,6 +112,8 @@ async def boxapi_webhook(
         # قرارداد BoxAPI: پیام‌ها داخل آرایه‌ی data.messaging[] — چند رویداد در یک payload
         from peyja.loop.dispatcher import (
             classify_events,
+            dispatch_conversation_message_fetches,
+            extract_conversation_ids_from_payload,
             hydrate_and_extract_official_page,
             ingest_forwarded_dm_events,
             ingest_official_posts_event,
@@ -119,12 +122,18 @@ async def boxapi_webhook(
         )
 
         official_sync: dict[str, Any] | None = None
+        conv_ids_to_fetch: list[str] = []
         if event_type == "action.list_posts" or str(payload.get("action", "")) == "list_posts":
             official_sync = await ingest_official_posts_event(session, payload)
         else:
             dm_fwd_sync = await ingest_forwarded_dm_events(session, payload)
             if dm_fwd_sync is not None:
                 official_sync = dm_fwd_sync
+            if (
+                "conversation_conversations" in event_type
+                or str(payload.get("action", "")) == "conversation_conversations"
+            ):
+                conv_ids_to_fetch = extract_conversation_ids_from_payload(payload)
 
         classified_list = classify_events(payload)
         for classified in classified_list:
@@ -150,6 +159,12 @@ async def boxapi_webhook(
 
     if official_sync and official_sync.get("page_id"):
         background_tasks.add_task(hydrate_and_extract_official_page, int(official_sync["page_id"]))
+    if conv_ids_to_fetch and payload.get("account_id"):
+        background_tasks.add_task(
+            dispatch_conversation_message_fetches,
+            str(payload["account_id"]),
+            conv_ids_to_fetch,
+        )
 
     # پاسخ خودکار P0 + پیش‌نویس کاتالوگ A1 — در پس‌زمینه، تا پاسخ وب‌هوک تأخیر نگیرد
     # (BoxAPI در صورت timeout تا ۳ بار retry می‌کند؛ پاسخ سریع = بدون پاسخ تکراری)

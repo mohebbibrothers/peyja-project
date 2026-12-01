@@ -6,7 +6,9 @@ echo (پیام خودمان) ≠ پیام ورودی: echo سیگنال «باز
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -608,7 +610,10 @@ _FORWARD_ATTACHMENT_TYPES = frozenset(
         "reel",
         "image",
         "video",
+        "media",
+        "photo",
         "story_mention",
+        "story_reply",
         "fallback",
         "template",
         "generic",
@@ -634,10 +639,10 @@ def _extract_urls_recursive(node: Any, out: list[str]) -> None:
                 and not _IG_URL_RE.match(v)
             ):
                 out.append(v)
-        for sub_k in ("image_data", "video_data", "payload", "target"):
+        for sub_k in ("image_data", "video_data", "payload", "target", "story", "mention"):
             if sub_k in node:
                 _extract_urls_recursive(node[sub_k], out)
-        for list_k in ("elements", "media_urls"):
+        for list_k in ("elements", "media_urls", "data"):
             if isinstance(node.get(list_k), list):
                 for el in node[list_k]:
                     _extract_urls_recursive(el, out)
@@ -660,10 +665,21 @@ def _collect_ig_links_and_shortcodes(text: str | None) -> tuple[list[str], list[
     return list(dict.fromkeys(permalinks)), list(dict.fromkeys(shortcodes))
 
 
+def _unwrap_maybe_json(val: Any) -> Any:
+    if isinstance(val, str) and val.strip().startswith(("{", "[")):
+        try:
+            return json.loads(val)
+        except ValueError:
+            return val
+    return val
+
+
 def _iter_conversation_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """استخراج یکپارچه‌ی پیام‌ها از هر ساختار وب‌هوک زنده یا پاسخ action.conversation*."""
+    """استخراج یکپارچه‌ی پیام‌ها از هر ساختار وب‌هوک زنده، /service/actions/logs یا action.conversation*."""
     msgs: list[dict[str, Any]] = []
-    data = payload.get("data") or {}
+    data = _unwrap_maybe_json(payload.get("data")) or {}
+    if not isinstance(data, dict) and isinstance(payload.get("payload"), dict):
+        data = payload["payload"]
 
     def _collect_list(seq: Any, force_echo: bool = False) -> None:
         if not isinstance(seq, list):
@@ -675,44 +691,170 @@ def _iter_conversation_messages(payload: dict[str, Any]) -> list[dict[str, Any]]
                     copy_it.setdefault("_force_echo", True)
                 msgs.append(copy_it)
 
+    def _walk_container(container: Any) -> None:
+        container = _unwrap_maybe_json(container)
+        if isinstance(container, dict):
+            if any(
+                k in container
+                for k in ("message", "attachments", "shares", "text", "reply_to", "story")
+            ):
+                msgs.append(container)
+            for mk in (
+                "result",
+                "messaging",
+                "messages",
+                "items",
+                "records",
+                "list",
+                "results",
+                "data",
+            ):
+                sub = _unwrap_maybe_json(container.get(mk))
+                if isinstance(sub, dict) and isinstance(sub.get("data"), list):
+                    sub = sub["data"]
+                if isinstance(sub, list):
+                    for entry in sub:
+                        if not isinstance(entry, dict):
+                            continue
+                        if any(
+                            k in entry
+                            for k in (
+                                "message",
+                                "attachments",
+                                "shares",
+                                "text",
+                                "reply_to",
+                                "story",
+                            )
+                        ):
+                            msgs.append(entry)
+                        nested = _unwrap_maybe_json(entry.get("messages"))
+                        if isinstance(nested, dict) and isinstance(nested.get("data"), list):
+                            _collect_list(nested["data"])
+                        elif isinstance(nested, list):
+                            _collect_list(nested)
+        elif isinstance(container, list):
+            for entry in container:
+                if isinstance(entry, dict):
+                    _walk_container(entry)
+
     if isinstance(data, dict):
         _collect_list(data.get("messaging"))
         _collect_list(data.get("messages"))
         _collect_list(data.get("echoes"), force_echo=True)
-        # ساختارهای Graph API در پاسخ action.conversation_conversations / action.conversation_messages
-        for container_k in ("conversations", "items", "records", "list", "results", "data"):
-            container = data.get(container_k)
-            if isinstance(container, dict) and isinstance(container.get("data"), list):
-                container = container.get("data")
-            if isinstance(container, list):
-                for entry in container:
-                    if not isinstance(entry, dict):
-                        continue
-                    if any(k in entry for k in ("message", "attachments", "shares", "text")):
-                        msgs.append(entry)
-                    nested_msgs = entry.get("messages")
-                    if isinstance(nested_msgs, dict) and isinstance(nested_msgs.get("data"), list):
-                        _collect_list(nested_msgs["data"])
-                    elif isinstance(nested_msgs, list):
-                        _collect_list(nested_msgs)
+        for container_k in (
+            "result",
+            "conversations",
+            "items",
+            "records",
+            "list",
+            "results",
+            "data",
+        ):
+            if container_k in data:
+                _walk_container(data.get(container_k))
+        if not msgs and any(
+            k in data for k in ("message", "attachments", "shares", "reply_to", "story")
+        ):
+            msgs.append(data)
     _collect_list(payload.get("messaging"))
     _collect_list(payload.get("messages"))
     for ent in payload.get("entry") or []:
         if isinstance(ent, dict):
             _collect_list(ent.get("messaging"))
-    if not msgs and ("message" in payload or "sender" in payload):
+    if not msgs and any(k in payload for k in ("message", "sender", "reply_to", "story")):
         msgs.append(payload)
     return msgs
 
 
+def extract_conversation_ids_from_payload(payload: dict[str, Any]) -> list[str]:
+    """استخراج شناسه‌های مکالمات (aWdfZAG0...) از وب‌هوک/لاگ action.conversation_conversations."""
+    if not isinstance(payload, dict):
+        return []
+    ev_type = str(payload.get("event_type") or "")
+    action = str(payload.get("action") or "")
+    if (
+        ev_type
+        and "conversation_conversations" not in ev_type
+        and action != "conversation_conversations"
+        and not (isinstance(payload.get("data"), dict) and "conversations" in payload["data"])
+    ):
+        return []
+
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(cid: Any) -> None:
+        if isinstance(cid, str) and len(cid.strip()) >= 2 and cid.strip() not in seen:
+            clean_c = cid.strip()
+            seen.add(clean_c)
+            found.append(clean_c)
+
+    def _scan(node: Any) -> None:
+        node = _unwrap_maybe_json(node)
+        if isinstance(node, list):
+            for el in node:
+                if isinstance(el, dict):
+                    # شناسه مکالمه در Sendbox معمولاً id همراه updated_time/participants یا thread_id است
+                    if "id" in el and any(
+                        k in el for k in ("updated_time", "participants", "messages", "thread_id")
+                    ):
+                        _add(el.get("id"))
+                    elif "conversation_id" in el:
+                        _add(el.get("conversation_id"))
+                    elif "thread_id" in el:
+                        _add(el.get("thread_id"))
+                    elif "id" in el and "message" not in el and "attachments" not in el:
+                        _add(el.get("id"))
+        elif isinstance(node, dict):
+            for k in ("result", "conversations", "data", "items", "records"):
+                if k in node:
+                    _scan(node[k])
+
+    _scan(payload.get("data"))
+    _scan(payload.get("payload"))
+    return found
+
+
+def normalize_boxapi_log_entry(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """نرمال‌سازی هر رکورد `GET /service/actions/logs` به پاکت استاندارد وب‌هوک پیجا."""
+    if not isinstance(entry, dict):
+        return None
+    event_id = str(entry.get("event_id") or entry.get("id") or "").strip()
+    if not event_id:
+        return None
+    event_type = str(entry.get("event_type") or "unknown")
+    account_id = entry.get("account_id")
+    raw_pl = _unwrap_maybe_json(entry.get("payload"))
+    if isinstance(raw_pl, dict):
+        if "data" in raw_pl and ("event_type" in raw_pl or "event_id" in raw_pl):
+            norm = dict(raw_pl)
+            norm.setdefault("event_id", event_id)
+            norm.setdefault("event_type", event_type)
+            if account_id and not norm.get("account_id"):
+                norm["account_id"] = account_id
+            return norm
+        data_obj: Any = raw_pl
+    else:
+        data_obj = {}
+    return {
+        "event_id": event_id,
+        "event_type": event_type,
+        "account_id": account_id,
+        "instagram_user_id": entry.get("instagram_user_id"),
+        "status": entry.get("status"),
+        "data": data_obj,
+    }
+
+
 def extract_forwarded_dm_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """استخراج پست‌ها/ریلزها/محصولات فورواردشده از پیام‌های دایرکت و echo فروشنده."""
+    """استخراج پست‌ها/ریلزها/استوری‌ها/محصولات فورواردشده از پیام‌های دایرکت و echo فروشنده."""
     raw_msgs = _iter_conversation_messages(payload)
     out: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
     for msg_idx, item in enumerate(raw_msgs):
-        raw_msg = item.get("message")
+        raw_msg = _unwrap_maybe_json(item.get("message"))
         msg: dict[str, Any] = raw_msg if isinstance(raw_msg, dict) else item
         sender = item.get("sender") or item.get("from") or {}
         recipient = item.get("recipient") or {}
@@ -733,10 +875,10 @@ def extract_forwarded_dm_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
             continue
 
         mid = str(msg.get("mid") or msg.get("id") or item.get("id") or f"m{msg_idx}")
-        atts_raw: Any = msg.get("attachments") or item.get("attachments") or []
+        atts_raw: Any = _unwrap_maybe_json(msg.get("attachments") or item.get("attachments") or [])
         if isinstance(atts_raw, dict):
             atts_raw = atts_raw.get("data") or []
-        shares_raw: Any = msg.get("shares") or item.get("shares") or []
+        shares_raw: Any = _unwrap_maybe_json(msg.get("shares") or item.get("shares") or [])
         if isinstance(shares_raw, dict):
             shares_raw = shares_raw.get("data") or []
 
@@ -774,13 +916,23 @@ def extract_forwarded_dm_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     or pl.get("reel_video_id")
                     or pl.get("media_id")
                     or pl.get("id")
+                    or att.get("id")
                     or ""
                 )
-                # فیلتر: فقط پیوست اشتراک‌گذاری/مدیا/پست/ریلز یا پیوست دارای محتوای محصول/لینک اینستاگرام
+                is_cdn_media = any(
+                    any(
+                        h in u.lower()
+                        for h in ("lookaside.fbsbx", "cdninstagram", "scontent", "fbcdn")
+                    )
+                    for u in urls
+                )
+                # فیلتر: فقط پیوست اشتراک‌گذاری/مدیا/پست/ریلز یا پیوست دارای محتوای محصول/لینک اینستاگرام/CDN
                 is_relevant = (
                     atype in _FORWARD_ATTACHMENT_TYPES
+                    or atype.startswith(("image/", "video/"))
                     or bool(shortcodes)
                     or bool(media_id)
+                    or is_cdn_media
                     or bool(att_text_bits and (urls or is_echo))
                 )
                 if not is_relevant:
@@ -836,6 +988,40 @@ def extract_forwarded_dm_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
                         "mid": mid,
                     }
                 )
+
+        # استوری/پست در reply_to.story یا story.mention (ساختار مستندشده در /docs/instagram/dm/logs/)
+        reply_to = msg.get("reply_to") or item.get("reply_to")
+        story_node = msg.get("story") or item.get("story")
+        story_objs: list[dict[str, Any]] = []
+        if isinstance(reply_to, dict) and isinstance(reply_to.get("story"), dict):
+            story_objs.append(reply_to["story"])
+        if isinstance(story_node, dict):
+            for sk in ("mention", "reply_to"):
+                if isinstance(story_node.get(sk), dict):
+                    story_objs.append(story_node[sk])
+            if story_node.get("url") or story_node.get("link"):
+                story_objs.append(story_node)
+        for st_idx, st_obj in enumerate(story_objs):
+            st_url = str(st_obj.get("url") or st_obj.get("link") or "").strip()
+            st_id = str(st_obj.get("id") or "").strip()
+            if not (st_url or st_id):
+                continue
+            permalinks, shortcodes = _collect_ig_links_and_shortcodes(f"{st_url} {text}")
+            sc = shortcodes[0] if shortcodes else None
+            media_urls = [st_url] if st_url.startswith(("http://", "https://")) and not sc else []
+            candidates.append(
+                {
+                    "ig_id": f"fwd:story:{st_id or sc or mid}:{st_idx}",
+                    "media_id": st_id or None,
+                    "shortcode": sc,
+                    "permalink": permalinks[0] if permalinks else None,
+                    "caption": text,
+                    "media_urls": media_urls,
+                    "attachment_type": "story_reply",
+                    "is_echo": is_echo,
+                    "mid": mid,
+                }
+            )
 
         if not candidates and text:
             permalinks, shortcodes = _collect_ig_links_and_shortcodes(text)
@@ -981,16 +1167,262 @@ async def ingest_forwarded_dm_events(
     return {"page_id": page.id, "username": page.username, "forwarded": archived, **stats}
 
 
+async def dispatch_conversation_message_fetches(
+    account_id: str,
+    conversation_ids: list[str],
+    *,
+    max_threads: int = 15,
+    provider_override: Any | None = None,
+) -> dict[str, Any]:
+    """درخواست دریافت پیام‌های مکالمات از BoxAPI Official برای کشف پست‌های فورواردشده."""
+    from peyja.config import get_settings
+    from peyja.provider.boxapi_official import BoxApiOfficialProvider, OfficialApiError
+
+    settings = get_settings()
+    out: dict[str, Any] = {
+        "requested_threads": 0,
+        "conversation_ids": [],
+        "errors": [],
+    }
+    clean_ids = [cid for cid in dict.fromkeys(conversation_ids) if cid][: max(1, max_threads)]
+    if not clean_ids or not account_id:
+        return out
+    if provider_override is None and not settings.boxapi_api_key:
+        return out
+
+    prov = provider_override or BoxApiOfficialProvider()
+    try:
+        for cid in clean_ids:
+            try:
+                await prov.get_conversation_messages(account_id, cid)
+                out["requested_threads"] += 1
+                out["conversation_ids"].append(cid)
+            except OfficialApiError as exc:
+                err_s = str(exc)
+                out["errors"].append({"conversation_id": cid, "error": err_s[:180]})
+                # اگر سرور خودِ اکشن را پشتیبانی نکند بقیه تردها را متوقف می‌کنیم
+                if "[404]" in err_s or "Unknown action" in err_s:
+                    out["unsupported_action"] = "conversation_messages"
+                    break
+    finally:
+        if provider_override is None:
+            await prov.aclose()
+    return out
+
+
+async def sync_official_logs_and_conversations(
+    session: AsyncSession,
+    page_id: int | None = None,
+    *,
+    account_id: str | None = None,
+    request_remote: bool = True,
+    max_log_pages: int = 3,
+    max_threads: int = 15,
+    poll_wait_sec: float = 1.5,
+    provider_override: Any | None = None,
+) -> dict[str, Any]:
+    """همگام‌سازی کامل لاگ‌های BoxAPI (`GET /service/actions/logs`) + مکالمات + فورواردها.
+
+    - تاریخچه رویدادها/وب‌هوک‌های ثبت‌شده در Sendbox را می‌کشد (حتی اگر وب‌هوک cPanel از دست رفته باشد).
+    - شناسه‌های مکالمات `action.conversation_conversations` را استخراج و برای دریافت پیام‌ها درخواست می‌فرستد.
+    - همه وب‌هوک‌های `list_posts` و `messaging` / `message_echoes` / `conversation*` را بازپخش می‌کند.
+    """
+    from sqlalchemy import or_
+
+    from peyja.config import get_settings
+    from peyja.models import WebhookEvent
+    from peyja.provider.boxapi_official import BoxApiOfficialProvider, OfficialApiError
+
+    settings = get_settings()
+    pg: Page | None = None
+    if page_id is not None:
+        pg = (await session.execute(select(Page).where(Page.id == page_id))).scalar_one_or_none()
+    if pg is None:
+        pg = (
+            (
+                await session.execute(
+                    select(Page)
+                    .where(Page.account_id.is_not(None))
+                    .order_by(Page.id.asc())
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+    acc_id = (account_id or (str(pg.account_id) if (pg and pg.account_id) else "")).strip()
+
+    summary: dict[str, Any] = {
+        "logs_fetched": 0,
+        "logs_stored": 0,
+        "conversations_discovered": 0,
+        "threads_requested": 0,
+        "list_posts_replayed": 0,
+        "forwarded_webhooks_replayed": 0,
+        "forwarded_items": 0,
+        "errors": [],
+    }
+
+    prov = provider_override or (BoxApiOfficialProvider() if settings.boxapi_api_key else None)
+    try:
+
+        async def _pull_logs() -> int:
+            if prov is None:
+                return 0
+            stored_now = 0
+            for pno in range(1, max(1, max_log_pages) + 1):
+                try:
+                    rows = await prov.get_logs(page=pno)
+                except OfficialApiError as exc:
+                    summary["errors"].append(f"logs_page_{pno}: {str(exc)[:160]}")
+                    break
+                if not rows:
+                    break
+                summary["logs_fetched"] += len(rows)
+                page_new = 0
+                for entry in rows:
+                    norm = normalize_boxapi_log_entry(entry)
+                    if norm is None:
+                        continue
+                    norm_acc = str(norm.get("account_id") or "")
+                    if acc_id and norm_acc and norm_acc != acc_id:
+                        continue
+                    ev_id = str(norm["event_id"])
+                    exists = (
+                        await session.execute(
+                            select(WebhookEvent.id).where(WebhookEvent.event_id == ev_id).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if exists is not None:
+                        continue
+                    session.add(
+                        WebhookEvent(
+                            event_id=ev_id,
+                            account_id=norm.get("account_id"),
+                            event_type=str(norm.get("event_type") or "unknown"),
+                            payload=norm,
+                            received_at=utcnow(),
+                            processed_at=utcnow(),
+                        )
+                    )
+                    stored_now += 1
+                    page_new += 1
+                if page_new == 0 and len(rows) < 20:
+                    break
+            await session.flush()
+            return stored_now
+
+        summary["logs_stored"] += await _pull_logs()
+
+        # استخراج همه شناسه‌های مکالمه موجود از وب‌هوک‌ها (قدیمی + تازه‌وارد)
+        wh_stmt = select(WebhookEvent).where(
+            or_(
+                WebhookEvent.event_type == "action.list_posts",
+                WebhookEvent.event_id.like("action_list_posts%"),
+                WebhookEvent.event_type.like("action.conversation%"),
+                WebhookEvent.event_type.in_(
+                    ("messaging", "message", "message_echoes", "echo", "messages")
+                ),
+            )
+        )
+        if acc_id:
+            wh_stmt = wh_stmt.where(
+                or_(WebhookEvent.account_id == acc_id, WebhookEvent.account_id.is_(None))
+            )
+        wh_rows = (await session.execute(wh_stmt.order_by(WebhookEvent.id.asc()))).scalars().all()
+
+        conv_ids: list[str] = []
+        for wh in wh_rows:
+            if isinstance(wh.payload, dict):
+                conv_ids.extend(extract_conversation_ids_from_payload(wh.payload))
+        conv_ids = list(dict.fromkeys(conv_ids))
+
+        if request_remote and prov is not None and acc_id:
+            remote_triggered = False
+            try:
+                await prov.get_conversations(acc_id)
+                remote_triggered = True
+            except OfficialApiError as exc:
+                summary["errors"].append(f"get_conversations: {str(exc)[:160]}")
+            try:
+                await prov.list_posts(acc_id)
+                remote_triggered = True
+            except OfficialApiError as exc:
+                summary["errors"].append(f"list_posts: {str(exc)[:160]}")
+
+            if conv_ids:
+                disp = await dispatch_conversation_message_fetches(
+                    acc_id, conv_ids, max_threads=max_threads, provider_override=prov
+                )
+                summary["threads_requested"] = disp["requested_threads"]
+                if disp["errors"]:
+                    summary["errors"].extend(e["error"] for e in disp["errors"][:3])
+                if disp.get("unsupported_action"):
+                    summary["unsupported_action"] = disp["unsupported_action"]
+                remote_triggered = remote_triggered or disp["requested_threads"] > 0
+
+            if remote_triggered and poll_wait_sec > 0:
+                await asyncio.sleep(poll_wait_sec)
+                summary["logs_stored"] += await _pull_logs()
+                # اگر تازه لیست مکالمات از Sendbox برگشته ولی قبلاً نداشتیم، پیام‌هایشان را هم درخواست کنیم
+                if not conv_ids:
+                    wh_rows_2 = (
+                        (await session.execute(wh_stmt.order_by(WebhookEvent.id.asc())))
+                        .scalars()
+                        .all()
+                    )
+                    for wh in wh_rows_2:
+                        if isinstance(wh.payload, dict):
+                            conv_ids.extend(extract_conversation_ids_from_payload(wh.payload))
+                    conv_ids = list(dict.fromkeys(conv_ids))
+                    if conv_ids:
+                        disp2 = await dispatch_conversation_message_fetches(
+                            acc_id, conv_ids, max_threads=max_threads, provider_override=prov
+                        )
+                        summary["threads_requested"] += disp2["requested_threads"]
+                        if disp2["requested_threads"] > 0 and poll_wait_sec > 0:
+                            await asyncio.sleep(poll_wait_sec)
+                            summary["logs_stored"] += await _pull_logs()
+
+        summary["conversations_discovered"] = len(conv_ids)
+
+        # بازپخش کامل تمام وب‌هوک‌ها و لاگ‌های ذخیره‌شده
+        wh_final = (await session.execute(wh_stmt.order_by(WebhookEvent.id.asc()))).scalars().all()
+        for wh in wh_final:
+            if not isinstance(wh.payload, dict):
+                continue
+            is_posts = (
+                wh.event_type == "action.list_posts"
+                or str(wh.payload.get("action", "")) == "list_posts"
+            )
+            if is_posts:
+                res = await ingest_official_posts_event(session, wh.payload)
+                if res is not None:
+                    summary["list_posts_replayed"] += 1
+            else:
+                fwd = await ingest_forwarded_dm_events(
+                    session, wh.payload, page_id=pg.id if pg else page_id
+                )
+                if fwd is not None:
+                    summary["forwarded_webhooks_replayed"] += 1
+                    summary["forwarded_items"] += int(fwd.get("forwarded") or 0)
+    finally:
+        if provider_override is None and prov is not None:
+            await prov.aclose()
+
+    return summary
+
+
 async def hydrate_and_extract_official_page(
     page_id: int,
     *,
     ai_override: Any | None = None,
     archiver_client: Any | None = None,
 ) -> dict[str, Any]:
-    """پس‌زمینه‌ی همگام‌سازی رسمی: دانلود تصاویر پست‌ها + استخراج چندوجهی با Qwen-VL."""
+    """پس‌زمینه‌ی همگام‌سازی رسمی: دانلود تصاویر/ویدیوهای پست‌ها و فورواردها + استخراج چندوجهی با Qwen-VL."""
     from peyja.db import ensure_schema, get_session_factory
     from peyja.extract.pipeline import ExtractionPipeline
-    from peyja.ingest.media import MediaArchiver, media_urls_from_raw
+    from peyja.ingest.media import MediaArchiver, media_urls_from_raw, video_urls_from_raw
     from peyja.provider.llm import OpenAICompatProvider, get_ai_provider
 
     await ensure_schema()
@@ -1041,6 +1473,7 @@ async def hydrate_and_extract_official_page(
                         dict.fromkeys(
                             _extract_official_media_urls(raw.raw or {})
                             + media_urls_from_raw(raw.raw or {})
+                            + video_urls_from_raw(raw.raw or {})
                         )
                     )
                     if not urls:
@@ -1053,7 +1486,7 @@ async def hydrate_and_extract_official_page(
 
             needs_vlm_reprocess = False
             if ai_prov is not None:
-                # پست‌هایی که اکنون عکس دارند اما هنوز با VLM تحلیل نشده‌اند (و تأیید دستی نشده‌اند)
+                # پست‌ها و فورواردهایی که مدیا دارند یا هنوز محصولی/Evidence معتبری نساخته‌اند
                 ev_rows = (
                     await session.execute(
                         select(Evidence.source_id, Evidence.method, Product.status)
@@ -1084,11 +1517,14 @@ async def hydrate_and_extract_official_page(
                             select(MediaFile.id).where(MediaFile.raw_item_id == raw.id).limit(1)
                         )
                     ).scalar_one_or_none()
-                    if has_mf is None:
-                        continue
                     src_evs = ev_by_src.get(str(raw.ig_id), [])
+                    if has_mf is None and raw.kind != "dm_forward":
+                        continue
                     if not src_evs or (
-                        not any(m in ("vlm", "human_review", "echo_dm") for m, _ in src_evs)
+                        not any(
+                            m in ("vlm", "vlm+frames", "human_review", "echo_dm")
+                            for m, _ in src_evs
+                        )
                         and all(st == "candidate" for _, st in src_evs)
                     ):
                         needs_vlm_reprocess = True

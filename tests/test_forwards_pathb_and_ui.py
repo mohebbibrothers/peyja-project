@@ -289,3 +289,305 @@ def test_webhook_and_sync_forwards_and_modular_ui(tmp_path, monkeypatch) -> None
             assert "پاسپورت اعتماد" in r_trust.text
     finally:
         get_settings.cache_clear()
+
+
+def test_descriptor_preservation_and_vlm_volume_price_guard() -> None:
+    from peyja.extract.pipeline import (
+        ExtractionPipeline,
+        SafeProductExtraction,
+        _guard_vlm_volume_price,
+    )
+
+    p1 = ExtractionPipeline.extract_multi_fa("یه کارتون ضد آفتاب کولن 220 میل")[0]
+    assert p1["title"] == "ضد آفتاب کولن"
+    assert p1["price_toman"] is None
+    assert p1["volume_ml"] == 220
+    assert p1["pack_unit"] == "کارتن"
+
+    p2 = ExtractionPipeline.extract_multi_fa("رژ لب صورتی 500 تومن")[0]
+    assert p2["title"] == "رژ لب صورتی"
+    assert p2["price_toman"] == 500_000
+
+    p3 = ExtractionPipeline.extract_multi_fa("تینت لب 180 تومن")[0]
+    assert p3["title"] == "تینت لب"
+    assert p3["price_toman"] == 180_000
+
+    # نگهبان ضدتوهم VLM: ۲۲۰ میل هرگز نباید ۲۲۰ میلیون تومان قیمت‌گذاری شود
+    hallucinated = SafeProductExtraction(
+        product_name="ضد آفتاب کولن",
+        category="skincare",
+        price_toman=220_000_000,
+        volume_ml=220,
+        stock_state="in_stock",
+    )
+    guarded = _guard_vlm_volume_price(hallucinated, "یک کارتون ضد آفتاب کولن 220 میل")
+    assert guarded.price_toman is None
+    assert guarded.stock_state == "unknown"
+
+
+def test_sendbox_logs_conversations_and_result_container() -> None:
+    from peyja.loop.dispatcher import (
+        extract_conversation_ids_from_payload,
+        extract_forwarded_dm_items,
+        sync_official_logs_and_conversations,
+    )
+
+    class _MockOfficial:
+        async def get_logs(self, *, page: int = 1):
+            if page > 1:
+                return []
+            return [
+                {
+                    "id": "log-conv-1",
+                    "action": "conversation_conversations",
+                    "account_id": "acc-sendbox-1",
+                    "payload": {
+                        "event_type": "action.conversation_conversations",
+                        "account_id": "acc-sendbox-1",
+                        "data": {
+                            "result": {
+                                "data": [
+                                    {"id": "thread-xyz-1", "updated_time": "2026-01-01T00:00:00Z"}
+                                ]
+                            }
+                        },
+                    },
+                }
+            ]
+
+        async def get_conversations(self, account_id: str, user_id: str | None = None):
+            return {"status": "accepted"}
+
+        async def list_posts(self, account_id: str):
+            return {"status": "accepted"}
+
+        async def get_conversation_messages(self, account_id: str, conversation_id: str):
+            return {"status": "accepted"}
+
+        async def aclose(self) -> None:
+            return None
+
+    async def _run() -> None:
+        eng = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with eng.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        fac = async_sessionmaker(eng, expire_on_commit=False)
+
+        # تست کانتینر data.result.data با JSON تودرتو و reply_to.story
+        nested_msg_payload = {
+            "event_type": "action.conversation_messages",
+            "account_id": "acc-sendbox-1",
+            "data": {
+                "result": {
+                    "data": [
+                        {
+                            "id": "msg-sb-1",
+                            "message": json.dumps(
+                                {
+                                    "text": "این سرم آبرسان لاکچری کوین ۵۰ میل ۴۲۰ هزار تومن",
+                                    "reply_to": {
+                                        "story": {
+                                            "url": "https://cdn.example.com/story_serum.jpg",
+                                            "id": "story-8899",
+                                        }
+                                    },
+                                },
+                                ensure_ascii=False,
+                            ),
+                        }
+                    ]
+                }
+            },
+        }
+        fwd = extract_forwarded_dm_items(nested_msg_payload)
+        assert len(fwd) == 1
+        assert "سرم" in fwd[0]["caption"]
+
+        cids = extract_conversation_ids_from_payload(
+            {"data": {"result": {"data": [{"id": "t-1", "updated_time": "2026-01-01"}]}}}
+        )
+        assert cids == ["t-1"]
+
+        async with fac() as s:
+            s.add(Page(id=1, username="mmohebbi111", account_id="acc-sendbox-1", source="official"))
+            await s.flush()
+            res = await sync_official_logs_and_conversations(
+                s,
+                page_id=1,
+                request_remote=True,
+                poll_wait_sec=0.0,
+                provider_override=_MockOfficial(),
+            )
+            assert res["logs_fetched"] == 1
+            assert res["threads_requested"] == 1
+        await eng.dispose()
+
+    asyncio.run(_run())
+
+
+def test_repair_dirty_catalog_items_and_endpoint(tmp_path, monkeypatch) -> None:
+    import peyja.db as db_mod
+    from peyja.models import Offer, Variant
+
+    db_file = tmp_path / "repair.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
+    monkeypatch.setenv("QWEN_BASE_URL", "")
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+
+    async def _seed() -> None:
+        await db_mod.ensure_schema()
+        async with db_mod.get_session_factory()() as s:
+            s.add(Page(id=1, username="mmohebbi111", source="official"))
+            p1 = Product(
+                page_id=1,
+                title_fa="یک کارتون ضد آفتاب کولن 220 میل",
+                category="sunscreen",
+                status="confirmed",
+                attributes={"product_name": "یک کارتون ضد آفتاب کولن 220 میل"},
+            )
+            p2 = Product(
+                page_id=1,
+                title_fa="رژ لب صورتی 500 تومن",
+                category="lip",
+                status="confirmed",
+                attributes={"product_name": "رژ لب صورتی 500 تومن"},
+            )
+            s.add_all([p1, p2])
+            await s.flush()
+            v1 = Variant(product_id=p1.id)
+            v2 = Variant(product_id=p2.id)
+            s.add_all([v1, v2])
+            await s.flush()
+            s.add_all(
+                [
+                    Offer(variant_id=v1.id, price_minor=220_000_000, stock_state="in_stock"),
+                    Offer(variant_id=v2.id, price_minor=500_000, stock_state="in_stock"),
+                ]
+            )
+            await s.commit()
+
+    try:
+        asyncio.run(_seed())
+        with TestClient(app) as client:
+            r = client.post("/api/seller/catalog/repair", json={"page_id": 1})
+            assert r.status_code == 200
+            d = r.json()
+            assert d["titles_cleaned"] == 2
+            assert d["prices_repaired"] == 1
+
+            items = client.get("/api/catalog?page_id=1").json()["items"]
+            by_title = {it["title_fa"]: it for it in items}
+            assert "ضد آفتاب کولن" in by_title
+            assert by_title["ضد آفتاب کولن"]["price_toman"] is None
+            assert by_title["ضد آفتاب کولن"]["volume_ml"] == 220
+            assert "رژ لب صورتی" in by_title
+            assert by_title["رژ لب صورتی"]["price_toman"] == 500_000
+    finally:
+        db_mod._engine = None
+        db_mod._session_factory = None
+        get_settings.cache_clear()
+
+
+def test_asr_config_normalization_and_copilot_campaign_fixes(tmp_path, monkeypatch) -> None:
+    import base64
+
+    import peyja.db as db_mod
+    from peyja.analytics.copilot import run_seller_copilot
+    from peyja.analytics.intelligence import optimize_seller_captions, suggest_smart_campaigns
+    from peyja.config import Settings
+    from peyja.models import Offer, Variant
+
+    # تست آدرس استاندارد BoxAPI Voice-to-Text (/api/v1)
+    s_ir = Settings(boxapi_ai_token="tok-ir", boxapi_ai_base_url="https://ai.boxapi.ir")
+    assert s_ir.effective_asr_url_and_key() == ("https://ai.boxapi.ir/api/v1", "tok-ir")
+    s_intl = Settings(boxapi_ai_token="tok-en", boxapi_ai_base_url="https://ai.boxpi.ir")
+    assert s_intl.effective_asr_url_and_key() == ("https://ai.boxpi.ir/api/v1", "tok-en")
+
+    async def _run_logic() -> None:
+        eng = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with eng.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        fac = async_sessionmaker(eng, expire_on_commit=False)
+
+        async with fac() as s:
+            s.add(Page(id=1, username="shop1", source="official"))
+            s.add(Page(id=2, username="comp1", source="official"))
+            p_over = Product(
+                id=1,
+                page_id=1,
+                title_fa="کرم ضد آفتاب",
+                category="sunscreen",
+                status="confirmed",
+                attributes={"product_name": "ضد آفتاب", "brand": "لاروش"},
+            )
+            p_comp = Product(
+                id=2,
+                page_id=2,
+                title_fa="ضد آفتاب رقیب",
+                category="sunscreen",
+                status="confirmed",
+                attributes={"product_name": "ضد آفتاب", "brand": "لاروش"},
+            )
+            s.add_all([p_over, p_comp])
+            await s.flush()
+            v1 = Variant(id=1, product_id=1, on_hand=None)
+            v2 = Variant(id=2, product_id=2, on_hand=5)
+            s.add_all([v1, v2])
+            await s.flush()
+            s.add_all(
+                [
+                    Offer(variant_id=1, price_minor=900_000, stock_state="in_stock"),
+                    Offer(variant_id=2, price_minor=450_000, stock_state="in_stock"),
+                ]
+            )
+            await s.flush()
+
+            # باگ b.get("position") رفع شده باشد
+            camps = await suggest_smart_campaigns(s, 1)
+            assert camps["campaigns_count"] >= 1
+            assert camps["campaigns"][0]["type"] == "price_alignment_flash"
+
+            # باگ on_hand=None در optimize_seller_captions رفع شده باشد
+            caps = await optimize_seller_captions(s, 1)
+            assert caps["targets_found"] >= 1
+
+            # باگ مسیر ۴۰۴ در copilot.py رفع شده باشد
+            cop = await run_seller_copilot(
+                s, 1, message="قیمت محصول #1 را بکن ۴۵۰ هزار تومان", execute_safe=False
+            )
+            assert cop["actions"][0]["endpoint"] == "/api/catalog/1/review"
+        await eng.dispose()
+
+    asyncio.run(_run_logic())
+
+    # تست رفتار واضح اندپوینت ویس وقتی ASR در دسترس نیست
+    db_file = tmp_path / "asr_diag.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
+    monkeypatch.setenv("QWEN_BASE_URL", "")
+    monkeypatch.setenv("ASR_BASE_URL", "")
+    monkeypatch.setenv("BOXAPI_AI_TOKEN", "")
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+    try:
+        with TestClient(app) as client:
+            fake_ogg = base64.b64encode(b"OggS\x00\x02dummy").decode("ascii")
+            rv = client.post(
+                "/api/seller/ingest-voice",
+                json={
+                    "page_id": 1,
+                    "audio_base64": fake_ogg,
+                    "audio_ext": "ogg",
+                    "use_llm": False,
+                },
+            )
+            assert rv.status_code == 200
+            dv = rv.json()
+            assert dv["asr_status"] == "asr_not_configured"
+            assert dv["asr_message_fa"]
+    finally:
+        db_mod._engine = None
+        db_mod._session_factory = None
+        get_settings.cache_clear()

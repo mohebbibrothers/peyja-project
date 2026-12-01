@@ -26,12 +26,30 @@ _EXT_BY_MAGIC: dict[bytes, str] = {
 }
 
 
-def _guess_ext(data: bytes, url: str) -> str:
+_EXT_BY_CTYPE: dict[str, str] = {
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "video/mp4": "mp4",
+    "video/quicktime": "mov",
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/webm": "webm",
+    "audio/wav": "wav",
+}
+
+
+def _guess_ext(data: bytes, url: str, content_type: str = "") -> str:
     if len(data) >= 8 and data[4:8] == b"ftyp":
         return "mp4"
     for magic, ext in _EXT_BY_MAGIC.items():
         if data.startswith(magic):
             return ext
+    ctype = content_type.split(";", 1)[0].strip().lower()
+    if ctype in _EXT_BY_CTYPE:
+        return _EXT_BY_CTYPE[ctype]
     base = url.split("?")[0].lower()
     for cand in ("jpg", "jpeg", "png", "webp", "mp4", "gif"):
         if base.endswith(f".{cand}") or f".{cand}" in base[-12:]:
@@ -100,6 +118,7 @@ class MediaArchiver:
             if resp.status_code != 200:
                 return None
             data = resp.content
+            ctype = str(resp.headers.get("content-type") or "")
         except httpx.HTTPError:
             return None
 
@@ -110,7 +129,7 @@ class MediaArchiver:
         if existing:
             return existing  # حذف تکراری — همان فایل قبلی
 
-        ext = _guess_ext(data, url)
+        ext = _guess_ext(data, url, ctype)
         sub = self._dir / sha[:2]
         sub.mkdir(parents=True, exist_ok=True)
         path = sub / f"{sha}.{ext}"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from peyja.ui.theme import render_shell_page
+from peyja.ui.theme import category_svg, render_shell_page
 
 _STOREFRONT_CSS = """
 .hero-bar {
@@ -14,7 +14,7 @@ _STOREFRONT_CSS = """
   justify-content: space-between;
   align-items: flex-end;
   gap: 1rem;
-  margin-bottom: 1.15rem;
+  margin-bottom: 1.1rem;
 }
 .hero-bar h1 {
   margin: 0;
@@ -25,7 +25,8 @@ _STOREFRONT_CSS = """
 .kpi-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.55rem;
+  gap: 0.5rem;
+  align-items: center;
 }
 .filter-dock {
   background: var(--surface);
@@ -35,13 +36,13 @@ _STOREFRONT_CSS = """
   margin-bottom: 1.15rem;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.65rem;
+  gap: 0.6rem;
   align-items: center;
 }
-.filter-dock input[type="search"] { flex: 1; min-width: 220px; }
+.filter-dock input[type="search"] { flex: 1; min-width: 210px; }
 .catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 1rem;
 }
 .prod-card {
@@ -52,7 +53,7 @@ _STOREFRONT_CSS = """
   display: flex;
   flex-direction: column;
   gap: 0.58rem;
-  box-shadow: 0 10px 30px rgba(2, 6, 23, 0.34);
+  box-shadow: var(--card-shadow);
   transition: transform 0.16s ease, border-color 0.16s ease;
 }
 .prod-card:hover {
@@ -66,11 +67,22 @@ _STOREFRONT_CSS = """
   gap: 0.4rem;
   flex-wrap: wrap;
 }
+.prod-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+}
+.prod-art {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .prod-title {
-  margin: 0.1rem 0 0;
+  margin: 0 0 0.18rem;
   font-size: 1rem;
   font-weight: 700;
-  line-height: 1.48;
+  line-height: 1.45;
   color: var(--text);
 }
 .spec-chips {
@@ -80,41 +92,43 @@ _STOREFRONT_CSS = """
 }
 .spec-chip {
   font-size: 0.72rem;
-  padding: 0.14rem 0.5rem;
+  padding: 0.15rem 0.52rem;
   border-radius: 6px;
-  background: rgba(51, 65, 85, 0.55);
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: var(--pill-bg);
+  border: 1px solid var(--border);
   color: var(--text-2);
+  text-decoration: none;
 }
 .prod-price-row {
   margin-top: auto;
-  padding-top: 0.45rem;
-  border-top: 1px dashed rgba(148, 163, 184, 0.15);
+  padding-top: 0.5rem;
+  border-top: 1px dashed var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
 }
 .price {
-  font-size: 1rem;
+  font-size: 1.04rem;
   font-weight: 800;
-  color: var(--sky);
+  color: var(--emerald);
 }
 .price.missing { color: var(--amber); font-size: 0.86rem; font-weight: 600; }
 .acts {
   display: flex;
-  gap: 0.38rem;
+  gap: 0.35rem;
   align-items: center;
+  flex-wrap: wrap;
 }
 .pinp {
   flex: 1;
-  min-width: 90px;
+  min-width: 95px;
   padding: 0.38rem 0.55rem;
   font-size: 0.8rem;
 }
-.badge.ok { background: rgba(16, 185, 129, 0.18); border: 1px solid rgba(52, 211, 153, 0.42); color: #a7f3d0; padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.72rem; }
-.badge.rev { background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.4); color: #fde68a; padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.72rem; }
-.badge.rej { background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.4); color: #fecaca; padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.72rem; }
+.badge.ok { background: var(--pill-ok-bg); border: 1px solid var(--pill-ok-bd); color: var(--pill-ok-fg); padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.72rem; }
+.badge.rev { background: var(--pill-warn-bg); border: 1px solid var(--pill-warn-bd); color: var(--pill-warn-fg); padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.72rem; }
+.badge.rej { background: var(--pill-bad-bg); border: 1px solid var(--pill-bad-bd); color: var(--pill-bad-fg); padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.72rem; }
 """
 
 
@@ -141,6 +155,11 @@ def render_storefront_html(
     """ویترین + کنسول تأیید مستقل RTL بدون درخواست بیرونی (سازگار با مرورگر و sandbox)."""
     confirmed = sum(1 for i in items if i.get("verified"))
     priced = sum(1 for i in items if i.get("price_toman"))
+    pending_priced_ids = [
+        {"product_id": int(i["id"]), "price_toman": int(i["price_toman"])}
+        for i in items
+        if not i.get("verified") and i.get("price_toman") and i.get("id")
+    ]
     fwd_count = sum(1 for i in items if _source_label(i)[0].startswith("📨"))
     cats = sorted({str(i.get("category") or "بدون دسته") for i in items})
     cat_opts = ['<option value="all">همه دسته‌ها</option>'] + [
@@ -153,15 +172,17 @@ def render_storefront_html(
     )
 
     cards: list[str] = []
-    for it in items:
+    for idx, it in enumerate(items):
         pid = int(it.get("id") or 0)
         vid = int(it.get("variant_id") or 0)
-        title = html.escape(str(it.get("title_fa") or it.get("product_name") or "محصول"))
-        cat = html.escape(str(it.get("category") or "بدون دسته"))
+        title_raw = str(it.get("title_fa") or it.get("product_name") or "محصول")
+        title = html.escape(title_raw)
+        cat_raw = str(it.get("category") or "بدون دسته")
+        cat = html.escape(cat_raw)
         brand = html.escape(str(it.get("brand") or "—"))
         seller = html.escape(str(it.get("seller") or "فروشگاه"))
         status = html.escape(str(it.get("status") or "candidate"))
-        price_val = it.get("price_toman")
+        price_val = int(it["price_toman"]) if it.get("price_toman") else 0
         price_str = (
             f"{price_val:,} تومان"
             if price_val
@@ -183,7 +204,6 @@ def render_storefront_html(
             "dm_forward" if src_cls == "rose" else ("declared" if src_cls == "sky" else "media")
         )
 
-        # تگ‌های مشخصات ساختاریافته (حجم، بسته‌بندی، رنگ/شید، موجودی)
         spec_pills: list[str] = []
         vol_ml = it.get("volume_ml")
         sizes = [str(s) for s in (it.get("sizes") or []) if s]
@@ -220,23 +240,25 @@ def render_storefront_html(
         actions = ""
         if pid > 0:
             buy_btn = (
-                f'<button type="button" class="primary" onclick="openBuy({vid},\'{title}\',{int(price_val or 0)})">🛒 خرید</button>'
+                f'<button type="button" class="primary" data-vid="{vid}" data-title="{title}" data-price="{price_val}" '
+                f'onclick="openBuyFromBtn(this)">🛒 خرید</button>'
                 if it.get("verified") and price_val and vid > 0
                 else ""
             )
             actions = (
                 f'<div class="acts">'
                 f'<input type="number" min="1000" step="1000" placeholder="قیمت تومان" '
-                f'value="{int(price_val) if price_val else ""}" class="pinp" id="p-{pid}">'
+                f'value="{price_val if price_val else ""}" class="pinp" id="p-{pid}">'
                 f'<button type="button" class="ok" onclick="rev({pid},\'confirm\')">✓ تأیید</button>'
                 f'<button type="button" class="no" onclick="rev({pid},\'reject\')">✗</button>'
                 f"{buy_btn}"
                 f"</div>"
             )
         price_cls = "price" if price_val else "price missing"
+        art_svg = category_svg(cat_raw)
         cards.append(
-            f'<article class="prod-card card" data-id="{pid}" data-cat="{cat}" data-status="{status}" '
-            f'data-src="{src_key}" data-q="{title} {brand} {cat} {seller}">'
+            f'<article class="prod-card card" data-idx="{idx}" data-id="{pid}" data-cat="{cat}" data-status="{status}" '
+            f'data-price="{price_val}" data-src="{src_key}" data-q="{title} {brand} {cat} {seller}">'
             f'<div class="prod-top">'
             f'<div style="display:flex;gap:.35rem;flex-wrap:wrap">'
             f'<span class="pill">{cat}</span>'
@@ -244,11 +266,16 @@ def render_storefront_html(
             f"</div>"
             f'<span class="badge {badge_cls}" id="b-{pid}">{badge_txt} ({conf}٪)</span>'
             f"</div>"
+            f'<div class="prod-head">'
+            f'<div class="prod-art">{art_svg}</div>'
+            f'<div style="min-width:0;flex:1">'
             f'<h3 class="prod-title">{title}</h3>'
             f'<div class="muted">@{seller} · برند: <b>{brand}</b></div>'
+            f"</div></div>"
             f"{specs_html}"
             f'<div class="prod-price-row">'
             f'<div class="{price_cls}" id="pr-{pid}">{html.escape(price_str)}</div>'
+            f'<span class="muted" style="font-size:.73rem">#{pid}</span>'
             f"</div>"
             f"{actions}"
             f"</article>"
@@ -259,7 +286,7 @@ def render_storefront_html(
     else:
         diag_lines = "".join(
             f'<div style="display:flex;justify-content:space-between;align-items:center;padding:.55rem .8rem;'
-            f'border-bottom:1px solid rgba(148,163,184,.12);gap:.6rem;flex-wrap:wrap">'
+            f'border-bottom:1px solid var(--border);gap:.6rem;flex-wrap:wrap">'
             f"<span><code>@{html.escape(str(pg['username']))}</code> "
             f'<span class="pill">{html.escape(str(pg["source"]))}</span></span>'
             f'<span class="muted">{int(pg["raw_media_count"])} پست خام · {int(pg["product_count"])} محصول</span>'
@@ -268,7 +295,7 @@ def render_storefront_html(
             for pg in connected_pages
         )
         diag_block = (
-            f'<div style="margin:.9rem auto;max-width:640px;background:rgba(6,9,19,.55);border:1px solid var(--border);border-radius:12px;overflow:hidden">{diag_lines}</div>'
+            f'<div style="margin:.9rem auto;max-width:640px;background:var(--code-bg);border:1px solid var(--border);border-radius:12px;overflow:hidden">{diag_lines}</div>'
             if diag_lines
             else "<p class='muted'>هنوز هیچ صفحه‌ای به پایگاه داده متصل نشده است.</p>"
         )
@@ -280,11 +307,22 @@ def render_storefront_html(
             "از همگام‌سازی فورواردها استفاده کنید یا در ۲ دقیقه با ویس/متن در مسیر B ثبت کنید:</p>"
             f"{diag_block}"
             '<div style="display:flex;gap:.65rem;justify-content:center;flex-wrap:wrap;margin-top:1.1rem">'
-            f'<a class="btn btn-ok" href="/dashboard?page_id={active_pid}">🎙️ ثبت سریع ویس / عکس / متن (Path B) و فورواردها</a>'
+            f'<a class="btn btn-ok" href="/dashboard?page_id={active_pid}#t-catalog">🎙️ ثبت سریع ویس / عکس / متن (Path B) و فورواردها</a>'
             '<a class="btn btn-primary" href="/marketplace">✨ بازارچه عمومی پیجا</a>'
             '<a class="btn btn-sec" href="/.well-known/ucp">UCP / API</a>'
             "</div></div>"
         )
+
+    bulk_btn = (
+        f'<button type="button" class="ok" onclick="bulkConfirmPriced()">✓ تأیید {len(pending_priced_ids)} کالای قیمت‌دار</button>'
+        if pending_priced_ids
+        else ""
+    )
+    repair_btn = (
+        '<button type="button" class="sec" onclick="repairCatalog()">🧹 پاکسازی عناوین و قیمت‌ها</button>'
+        if items
+        else ""
+    )
 
     body = f"""
 <section class="hero-bar">
@@ -297,6 +335,8 @@ def render_storefront_html(
     <span class="pill ok">تأییدشده: <b>{confirmed}</b></span>
     <span class="pill sky">قیمت‌دار: <b>{priced}</b></span>
     <span class="pill rose">فوروارد دایرکت: <b>{fwd_count}</b></span>
+    {bulk_btn}
+    {repair_btn}
   </div>
 </section>
 
@@ -314,6 +354,12 @@ def render_storefront_html(
     <option value="dm_forward">📨 فوروارد دایرکت</option>
     <option value="declared">🎙️ مسیر B</option>
     <option value="media">📸 پست پیج</option>
+  </select>
+  <select id="fsort" onchange="sortCards()">
+    <option value="default">ترتیب پیش‌فرض</option>
+    <option value="price_asc">ارزان‌ترین</option>
+    <option value="price_desc">گران‌ترین</option>
+    <option value="unpriced">نیازمند قیمت اول</option>
   </select>
 </section>
 
@@ -347,56 +393,68 @@ def render_storefront_html(
 </div>
 """
 
-    scripts = """<script>
+    pending_json = repr(pending_priced_ids).replace("'", '"')
+    scripts = f"""<script>
 var _buyVid = 0;
-function showToast(msg) {
-  var el = document.getElementById('pjToast');
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.add('show');
-  setTimeout(function(){ el.classList.remove('show'); }, 3500);
-}
-function flt() {
+var _sfPid = {active_pid};
+function flt() {{
   var q = (document.getElementById('q').value || '').toLowerCase();
   var c = document.getElementById('fc').value;
   var s = document.getElementById('fs').value;
   var src = document.getElementById('fsrc').value;
-  document.querySelectorAll('.prod-card').forEach(function(el) {
+  document.querySelectorAll('.prod-card').forEach(function(el) {{
     var ok = (!q || el.dataset.q.toLowerCase().indexOf(q) >= 0)
       && (c === 'all' || el.dataset.cat === c)
       && (s === 'all' || el.dataset.status === s)
       && (src === 'all' || el.dataset.src === src);
     el.style.display = ok ? 'flex' : 'none';
-  });
-}
-function openBuy(vid, title, price) {
+  }});
+}}
+function sortCards() {{
+  var mode = document.getElementById('fsort').value;
+  var grid = document.getElementById('grid');
+  var cards = Array.prototype.slice.call(grid.querySelectorAll('.prod-card'));
+  cards.sort(function(a, b) {{
+    var pa = parseInt(a.dataset.price || '0', 10);
+    var pb = parseInt(b.dataset.price || '0', 10);
+    if (mode === 'price_asc') return (pa || 9e12) - (pb || 9e12);
+    if (mode === 'price_desc') return pb - pa;
+    if (mode === 'unpriced') return (pa > 0 ? 1 : 0) - (pb > 0 ? 1 : 0);
+    return parseInt(a.dataset.idx || '0', 10) - parseInt(b.dataset.idx || '0', 10);
+  }});
+  cards.forEach(function(c) {{ grid.appendChild(c); }});
+}}
+function openBuyFromBtn(btn) {{
+  openBuy(parseInt(btn.dataset.vid || '0', 10), btn.dataset.title || '', parseInt(btn.dataset.price || '0', 10));
+}}
+function openBuy(vid, title, price) {{
   _buyVid = vid;
   document.getElementById('bmTitle').textContent = title;
   document.getElementById('bmPrice').textContent = 'قیمت واحد: ' + Number(price).toLocaleString('en-US') + ' تومان';
   document.getElementById('bmRes').textContent = '';
   document.getElementById('buyModal').classList.add('open');
-}
-function closeBuy() {
+}}
+function closeBuy() {{
   document.getElementById('buyModal').classList.remove('open');
-}
-async function submitBuy() {
+}}
+async function submitBuy() {{
   var out = document.getElementById('bmRes');
   out.textContent = 'در حال رزرو موجودی و محاسبه ارسال...';
-  try {
+  try {{
     var qty = parseInt(document.getElementById('bmQty').value || '1', 10);
     var city = document.getElementById('bmCity').value;
     var buyer = document.getElementById('bmPhone').value || ('web_' + Date.now());
-    var rr = await fetch('/api/v1/reservations', {
+    var rr = await fetch('/api/v1/reservations', {{
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({variant_id: _buyVid, quantity: qty, buyer_ref: buyer, channel: 'storefront'})
-    });
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{variant_id: _buyVid, quantity: qty, buyer_ref: buyer, channel: 'storefront'}})
+    }});
     if (!rr.ok) throw new Error(await rr.text());
     var rsv = await rr.json();
-    var cr = await fetch('/api/v1/checkout', {
+    var cr = await fetch('/api/v1/checkout', {{
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{
         reservation_id: rsv.reservation_id,
         buyer_id: buyer,
         buyer_name: document.getElementById('bmName').value,
@@ -404,25 +462,25 @@ async function submitBuy() {
         buyer_city: city,
         channel: 'storefront',
         agent_initiated: false
-      })
-    });
+      }})
+    }});
     if (!cr.ok) throw new Error(await cr.text());
     var ord = await cr.json();
     out.textContent = 'سفارش ثبت شد: ' + ord.order_no + ' | مبلغ کل (با ارسال): ' + Number(ord.total_toman).toLocaleString('en-US') + ' تومان';
-    showToast('سفارش ' + ord.order_no + ' با موفقیت ثبت شد');
-  } catch (e) {
+    pjToast('سفارش ' + ord.order_no + ' با موفقیت ثبت شد ✓');
+  }} catch (e) {{
     out.textContent = 'خطا: ' + e.message;
-  }
-}
-async function rev(id, act) {
+  }}
+}}
+async function rev(id, act) {{
   var pEl = document.getElementById('p-' + id);
   var pv = pEl && pEl.value ? parseInt(pEl.value, 10) : null;
-  try {
-    var r = await fetch('/api/catalog/' + id + '/review', {
+  try {{
+    var r = await fetch('/api/catalog/' + id + '/review', {{
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({action: act, price_toman: pv})
-    });
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{action: act, price_toman: pv}})
+    }});
     if (!r.ok) throw new Error(r.status);
     var d = await r.json();
     var b = document.getElementById('b-' + id);
@@ -431,15 +489,44 @@ async function rev(id, act) {
     card.dataset.status = d.item.status;
     b.className = 'badge ' + (d.item.verified ? 'ok' : 'rej');
     b.textContent = d.item.verified ? 'تأییدشده (100٪)' : 'ردشده';
-    if (d.item.price_toman) {
+    if (d.item.price_toman) {{
+      card.dataset.price = d.item.price_toman;
       pr.className = 'price';
       pr.textContent = Number(d.item.price_toman).toLocaleString('en-US') + ' تومان';
-    }
-    showToast(d.item.verified ? 'محصول تأیید و منتشر شد' : 'محصول رد شد');
-  } catch (e) {
-    alert('برای ثبت تغییر باید از سرور /catalog باز شده باشد.');
-  }
-}
+    }}
+    pjToast(d.item.verified ? 'محصول تأیید و منتشر شد ✓' : 'محصول رد شد');
+  }} catch (e) {{
+    pjToast('خطا در ذخیره تغییر (' + e.message + ')');
+  }}
+}}
+async function bulkConfirmPriced() {{
+  var list = {pending_json};
+  if (!list.length) return;
+  var decs = list.map(function(x) {{
+    return {{product_id: x.product_id, action: 'confirm', price_toman: x.price_toman}};
+  }});
+  var r = await fetch('/api/seller/catalog/bulk-verify', {{
+    method: 'POST',
+    headers: {{'Content-Type': 'application/json'}},
+    body: JSON.stringify({{page_id: _sfPid, decisions: decs}})
+  }});
+  if (r.ok) {{
+    pjToast('همه محصولات قیمت‌دار تأیید و منتشر شدند ✓');
+    setTimeout(function() {{ location.reload(); }}, 600);
+  }}
+}}
+async function repairCatalog() {{
+  var r = await fetch('/api/seller/catalog/repair', {{
+    method: 'POST',
+    headers: {{'Content-Type': 'application/json'}},
+    body: JSON.stringify({{page_id: _sfPid}})
+  }});
+  if (r.ok) {{
+    var d = await r.json();
+    pjToast('پاکسازی انجام شد: ' + (d.titles_cleaned || 0) + ' عنوان و ' + (d.prices_repaired || 0) + ' قیمت اصلاح‌شده');
+    setTimeout(function() {{ location.reload(); }}, 700);
+  }}
+}}
 </script>"""
 
     return render_shell_page(

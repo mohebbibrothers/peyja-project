@@ -190,6 +190,49 @@ class BoxApiOfficialProvider:
             data["user_id"] = user_id
         return await self._action("conversation_conversations", data)
 
+    async def get_conversation_messages(
+        self, account_id: str, conversation_id: str
+    ) -> dict[str, Any]:
+        """دریافت پیام‌های یک مکالمه (چت) — نتیجه از وب‌هوک یا /service/actions/logs بازمی‌گردد."""
+        return await self._action(
+            "conversation_messages",
+            {"account_id": account_id, "conversation_id": conversation_id},
+        )
+
+    async def get_message_details(self, account_id: str, message_id: str) -> dict[str, Any]:
+        """دریافت جزئیات یک پیام خاص (POST /service/actions/conversation_message)."""
+        return await self._action(
+            "conversation_message",
+            {"account_id": account_id, "message_id": message_id},
+        )
+
+    async def get_logs(
+        self,
+        *,
+        page: int = 1,
+        event_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """دریافت همگام تاریخچه لاگ‌ها و وب‌هوک‌ها (GET /service/actions/logs)."""
+        params: list[str] = [f"page={max(1, int(page))}"]
+        if event_id:
+            params.append(f"event_id={event_id}")
+        q = "&".join(params)
+        status_code, body = await self._request_json(
+            "GET", f"{self._base_url}/service/actions/logs?{q}"
+        )
+        if not body.get("success"):
+            raise OfficialApiError(
+                body.get("status_code", status_code),
+                body.get("message", str(body)[:300]),
+                errors=body.get("errors"),
+            )
+        data = body.get("data")
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict)]
+        if isinstance(data, dict) and isinstance(data.get("data"), list):
+            return [x for x in data["data"] if isinstance(x, dict)]
+        return []
+
     # ----- رفتارنگاری / پست -----
     async def follow_status(self, account_id: str, user_id: str) -> dict[str, Any]:
         return await self._action("follow-status", {"account_id": account_id, "user_id": user_id})

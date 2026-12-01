@@ -9,7 +9,7 @@ from peyja.ui.theme import render_shell_page
 
 _TRUST_CSS = """
 .trust-wrap {
-  max-width: 680px;
+  max-width: 720px;
   margin: 1.2rem auto;
 }
 .trust-head {
@@ -18,29 +18,30 @@ _TRUST_CSS = """
   justify-content: space-between;
   align-items: center;
   gap: 1.2rem;
-  padding-bottom: 1.1rem;
+  padding-bottom: 1.15rem;
   border-bottom: 1px solid var(--border);
 }
 .ring-box {
   position: relative;
-  width: 112px;
-  height: 112px;
+  width: 116px;
+  height: 116px;
   display: grid;
   place-items: center;
 }
 .ring-val {
   position: absolute;
-  font-size: 1.55rem;
+  font-size: 1.6rem;
   font-weight: 800;
-  color: var(--emerald-2);
+  color: var(--emerald);
 }
 .metric-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0.78rem 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  padding: 0.82rem 0;
+  border-bottom: 1px solid var(--border);
 }
+.metric-row:last-child { border-bottom: 0; }
 """
 
 
@@ -67,30 +68,31 @@ def render_trust_passport_html(
     <div class="trust-head">
       <div>
         <span class="pill ok">گواهی رسمی زنجیره تأمین پیجا</span>
-        <h1 style="margin:.45rem 0 .25rem;font-size:1.35rem">🛡️ پاسپورت اعتماد @{safe_handle}</h1>
-        <div class="muted">نشان احرازشده: <b style="color:#ecfdf5">{badge}</b></div>
+        <h1 style="margin:.48rem 0 .25rem;font-size:1.38rem">🛡️ پاسپورت اعتماد @{safe_handle}</h1>
+        <div class="muted">نشان احرازشده: <b>{badge}</b></div>
       </div>
       <div class="ring-box" aria-label="امتیاز اعتماد">
-        <svg width="112" height="112" viewBox="0 0 112 112">
-          <circle cx="56" cy="56" r="44" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="9"/>
-          <circle cx="56" cy="56" r="44" fill="none" stroke="#10b981" stroke-width="9"
+        <svg width="116" height="116" viewBox="0 0 116 116">
+          <circle cx="58" cy="58" r="44" fill="none" stroke="var(--border)" stroke-width="9"/>
+          <circle cx="58" cy="58" r="44" fill="none" stroke="#10b981" stroke-width="9"
                   stroke-linecap="round" stroke-dasharray="{circ:.2f}" stroke-dashoffset="{dash_off}"
-                  transform="rotate(-90 56 56)"/>
+                  transform="rotate(-90 58 58)"/>
         </svg>
         <div class="ring-val">{score}</div>
       </div>
     </div>
 
-    <div style="margin-top:.5rem">
+    <div style="margin-top:.55rem">
       <div class="metric-row"><span>صحت کاتالوگ مدرک‌محور (قانون صفر)</span><b class="pill ok">{truth}٪</b></div>
       <div class="metric-row"><span>نرخ ارسال به‌موقع سفارش‌ها</span><b class="pill sky">{on_time}٪</b></div>
       <div class="metric-row"><span>نرخ خطای قیمت/موجودی (False Promise)</span><b class="pill">{fp_rate}٪</b></div>
       <div class="metric-row"><span>پرداخت امن امانی (Escrow)</span><b class="pill ok">{escrow}</b></div>
     </div>
 
-    <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1.15rem">
+    <div style="display:flex;gap:.55rem;flex-wrap:wrap;margin-top:1.15rem">
       <a class="btn btn-primary" href="/catalog?page_id={page_id}">🛍️ مشاهده کاتالوگ زنده</a>
       <a class="btn btn-ok" href="/dashboard?page_id={page_id}">⚙️ کنسول فروشنده</a>
+      <button type="button" class="sec" onclick="pjCopy(location.href, 'لینک پاسپورت اعتماد')">🔗 کپی لینک گواهی</button>
       <a class="btn btn-sec" href="/api/v1/trust/{page_id}">نسخه JSON ایجنت‌ها</a>
     </div>
   </div>

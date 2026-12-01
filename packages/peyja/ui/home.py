@@ -10,29 +10,30 @@ from peyja.ui.theme import render_shell_page
 _HOME_CSS = """
 .home-hero {
   background:
-    radial-gradient(650px 300px at 90% 10%, rgba(16, 185, 129, 0.2), transparent 65%),
-    radial-gradient(550px 280px at 10% 90%, rgba(56, 189, 248, 0.16), transparent 65%),
-    rgba(17, 24, 39, 0.84);
-  border: 1px solid rgba(52, 211, 153, 0.25);
-  border-radius: 22px;
+    radial-gradient(650px 300px at 90% 10%, rgba(16, 185, 129, 0.14), transparent 65%),
+    radial-gradient(550px 280px at 10% 90%, rgba(14, 165, 233, 0.12), transparent 65%),
+    var(--surface);
+  border: 1px solid var(--border-hi);
+  border-radius: 24px;
   padding: 2rem 1.8rem;
   margin-bottom: 1.35rem;
   display: grid;
   grid-template-columns: 1.25fr 1fr;
   gap: 1.5rem;
   align-items: center;
+  box-shadow: var(--card-shadow);
 }
 .home-hero h1 {
-  margin: 0.45rem 0 0.65rem;
-  font-size: clamp(1.45rem, 2.5vw, 2.05rem);
+  margin: 0.5rem 0 0.65rem;
+  font-size: clamp(1.42rem, 2.5vw, 2.02rem);
   font-weight: 800;
   line-height: 1.35;
 }
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.65rem;
-  margin-top: 1.1rem;
+  gap: 0.6rem;
+  margin-top: 1.15rem;
 }
 .stat-grid {
   display: grid;
@@ -40,12 +41,12 @@ _HOME_CSS = """
   gap: 0.75rem;
 }
 .stat-tile {
-  background: rgba(6, 9, 19, 0.65);
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 0.9rem 1rem;
+  padding: 0.95rem 1rem;
 }
-.stat-num { font-size: 1.45rem; font-weight: 800; color: var(--emerald-2); display: block; }
+.stat-num { font-size: 1.5rem; font-weight: 800; color: var(--emerald); display: block; }
 .cols-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -65,9 +66,20 @@ _HOME_CSS = """
   align-items: center;
   gap: 0.65rem;
   padding: 0.72rem 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid var(--border);
 }
 .store-row:last-child { border-bottom: 0; }
+.sample-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.65rem;
+}
+.sample-btn {
+  font-size: 0.74rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: 999px;
+}
 .proto-strip {
   display: flex;
   flex-wrap: wrap;
@@ -75,12 +87,13 @@ _HOME_CSS = """
 }
 .proto-chip {
   text-decoration: none;
-  background: rgba(6, 9, 19, 0.75);
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0.42rem 0.75rem;
   font-size: 0.78rem;
   color: var(--sky);
+  font-weight: 600;
 }
 .proto-chip:hover { border-color: var(--sky); }
 @media (max-width: 900px) {
@@ -119,7 +132,7 @@ def render_home_html(
             f"</div></div>"
             for p in pages[:8]
         )
-        or '<p class="muted">هنوز فروشگاهی متصل نشده است. از دکمه‌ی ورود سریع یا CLI `sync-official` استفاده کنید.</p>'
+        or '<p class="muted">هنوز فروشگاهی متصل نشده است. از دکمه‌ی ورود سریع یا CLI <code>sync-official</code> استفاده کنید.</p>'
     )
 
     body = f"""
@@ -128,7 +141,7 @@ def render_home_html(
     <span class="pill ok">قانون صفر · مدرک‌محور · آماده ایجنت‌های خرید (UCP / MCP / A2A)</span>
     <h1>تبدیل فروشگاه اینستاگرامی به کاتالوگ تأییدشده، ویترین زنده و شبکه فروش ایجنتیک</h1>
     <p class="muted" style="font-size:.92rem;margin:0">
-      پیجا از پست‌های پیج، <b>فورواردهای دایرکت (حتی برای پیج‌های بدون پست)</b>، ویس و عکس فروشنده (مسیر B) کاتالوگ ساخت‌یافته می‌سازد، قیمت و موجودی را به سند وصل می‌کند و آماده فروش مستقیم یا ایجنتی می‌شود.
+      پیجا از پست‌های پیج، <b>فورواردهای دایرکت (حتی برای پیج‌های بدون پست)</b>، ویس و عکس فروشنده (مسیر B) کاتالوگ ساخت‌یافته می‌سازد، قیمت و موجودی را به سند وصل می‌کند و در بازارچه و باسلام/ترب منتشر می‌کند.
     </p>
     <div class="hero-actions">
       <a class="btn btn-ok" href="/dashboard?page_id={default_pid}">🚀 ورود به کنسول فروشنده</a>
@@ -147,10 +160,16 @@ def render_home_html(
 <section class="cols-2">
   <div class="card">
     <h2 class="card-title">🎙️ تست فوری مسیر B (ثبت هوشمند متن یا ویس بدون نیاز به پست)</h2>
-    <p class="muted" style="margin-top:0">جمله‌ی واقعی فروشنده را امتحان کنید — قیمت، حجم (میل)، نوع بسته‌بندی (کارتن/بسته) و نام تمیز محصول خودکار جدا می‌شوند:</p>
+    <p class="muted" style="margin-top:0">جمله‌ی واقعی فروشنده را بگو یا بنویس — قیمت، حجم (میل)، نوع بسته‌بندی (کارتن/بسته) و نام تمیز محصول خودکار جدا می‌شوند:</p>
+    <div class="sample-row">
+      <button type="button" class="sec sample-btn" onclick="fillSample('یه کارتون ضد آفتاب کولن 220 میل دونه ای ۴۵۰ تومن')">ضد آفتاب کولن ۲۲۰ میل</button>
+      <button type="button" class="sec sample-btn" onclick="fillSample('تینت لب کاتینکا ۳۲۰ هزار تومن')">تینت لب کاتینکا</button>
+      <button type="button" class="sec sample-btn" onclick="fillSample('سرم نیاسینامید اوردینری ۳۰ میل ۵۸۰ هزار تومان ۱۰ عدد')">سرم اوردینری ۳۰ میل</button>
+    </div>
     <div style="display:flex;gap:.5rem;margin-bottom:.6rem;flex-wrap:wrap">
       <select id="hm-page">{page_opts}</select>
-      <input id="hm-txt" style="flex:1;min-width:220px" value="یه کارتون ضد آفتاب 220 میل دونه ای ۴۵۰ تومن" placeholder="مثلاً: یه کارتون ضد آفتاب 220 میل دونه ای ۴۵۰ تومن">
+      <input id="hm-txt" style="flex:1;min-width:210px" value="یه کارتون ضد آفتاب کولن 220 میل دونه ای ۴۵۰ تومن" placeholder="مثلاً: یه کارتون ضد آفتاب کولن 220 میل دونه ای ۴۵۰ تومن">
+      <button type="button" class="sec" id="hm-mic" onclick="dictateHome()">🎙️ گفتار</button>
       <button type="button" class="ok" onclick="quickTry()">استخراج و ثبت تست</button>
     </div>
     <div id="hm-out" class="muted">نتیجه ساختاریافته اینجا نمایش داده می‌شود.</div>
@@ -159,7 +178,7 @@ def render_home_html(
   <div class="card">
     <h2 class="card-title">
       <span>📸 فروشگاه‌های متصل و فورواردها</span>
-      <a class="btn btn-sec" style="padding:.3rem .65rem;font-size:.76rem" href="/dashboard?page_id={default_pid}">همگام‌سازی فورواردها ↗</a>
+      <a class="btn btn-sec" style="padding:.3rem .65rem;font-size:.76rem" href="/dashboard?page_id={default_pid}#t-catalog">همگام‌سازی فورواردها ↗</a>
     </h2>
     {store_rows}
   </div>
@@ -195,6 +214,32 @@ def render_home_html(
 """
 
     scripts = """<script>
+function fillSample(s) {
+  document.getElementById('hm-txt').value = s;
+  quickTry();
+}
+function dictateHome() {
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    pjToast('تشخیص گفتار زنده مرورگر در دسترس نیست — می‌توانید متن را تایپ کنید');
+    return;
+  }
+  var rec = new SR();
+  rec.lang = 'fa-IR';
+  rec.interimResults = false;
+  var btn = document.getElementById('hm-mic');
+  btn.textContent = '⏹️ گوش می‌دهم...';
+  rec.onresult = function(ev) {
+    var tx = (ev.results && ev.results[0] && ev.results[0][0]) ? ev.results[0][0].transcript : '';
+    if (tx) {
+      document.getElementById('hm-txt').value = tx;
+      quickTry();
+    }
+  };
+  rec.onend = function() { btn.textContent = '🎙️ گفتار'; };
+  rec.onerror = function() { btn.textContent = '🎙️ گفتار'; };
+  rec.start();
+}
 async function quickTry() {
   var pid = parseInt(document.getElementById('hm-page').value || '1', 10);
   var txt = document.getElementById('hm-txt').value.trim();
@@ -217,13 +262,13 @@ async function quickTry() {
     out.innerHTML = items.map(function(it) {
       var pr = it.price_toman ? Number(it.price_toman).toLocaleString('en-US') + ' تومان' : 'بدون قیمت (نیاز به تعیین قیمت)';
       var badges = [];
-      if (it.volume_ml) badges.push('<span class="pill sky">حجم: ' + it.volume_ml + ' میل</span>');
-      if (it.pack_unit) badges.push('<span class="pill">بسته‌بندی: ' + it.pack_unit + '</span>');
-      if (it.brand) badges.push('<span class="pill">' + it.brand + '</span>');
-      return '<div style="margin-top:.5rem;padding:.65rem .8rem;background:rgba(6,9,19,.6);border:1px solid rgba(52,211,153,.35);border-radius:10px">'
+      if (it.volume_ml) badges.push('<span class="pill sky">حجم: ' + pjEsc(it.volume_ml) + ' میل</span>');
+      if (it.pack_unit) badges.push('<span class="pill">بسته‌بندی: ' + pjEsc(it.pack_unit) + '</span>');
+      if (it.brand) badges.push('<span class="pill">' + pjEsc(it.brand) + '</span>');
+      return '<div style="margin-top:.5rem;padding:.7rem .85rem;background:var(--code-bg);border:1px solid var(--pill-ok-bd);border-radius:12px">'
         + '<div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap">'
-        + '<b style="color:#f8fafc">نام تمیز: ' + it.title_fa + '</b>'
-        + '<span class="pill ok">' + pr + '</span></div>'
+        + '<b>نام تمیز: ' + pjEsc(it.title_fa) + '</b>'
+        + '<span class="pill ok">' + pjEsc(pr) + '</span></div>'
         + '<div style="display:flex;gap:.35rem;flex-wrap:wrap;margin-top:.4rem">' + badges.join('') + '</div></div>';
     }).join('');
   } catch (e) {

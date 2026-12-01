@@ -104,11 +104,25 @@ class Settings(BaseSettings):
         )
 
     def effective_asr_url_and_key(self) -> tuple[str, str]:
-        """نشانی و کلید فعال ASR برای ویدیو (صریح یا fallback به BoxAPI AI)."""
+        """نشانی و کلید فعال ASR برای ویدیو و ویس (صریح یا fallback استاندارد BoxAPI /api/v1)."""
         if self.asr_base_url.strip():
-            return self.asr_base_url.strip(), self.asr_api_key.strip()
+            raw_u = self.asr_base_url.strip().rstrip("/")
+            if ("boxapi.ir" in raw_u or "boxpi.ir" in raw_u) and not (
+                raw_u.endswith("/api/v1") or raw_u.endswith("/v1")
+            ):
+                raw_u = f"{raw_u}/api/v1"
+            key = (
+                self.asr_api_key.strip()
+                or self.boxapi_ai_token.strip()
+                or self.qwen_api_key.strip()
+            )
+            return raw_u, key
         if self.boxapi_ai_token.strip():
-            return self.boxapi_ai_base_url.rstrip("/") + "/v1", self.boxapi_ai_token.strip()
+            base = self.boxapi_ai_base_url.strip().rstrip("/")
+            if base.endswith("/api/v1") or base.endswith("/v1"):
+                return base, self.boxapi_ai_token.strip()
+            suffix = "/api/v1" if ("boxapi.ir" in base or "boxpi.ir" in base) else "/v1"
+            return f"{base}{suffix}", self.boxapi_ai_token.strip()
         return "", ""
 
 

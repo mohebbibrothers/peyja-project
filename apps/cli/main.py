@@ -303,6 +303,8 @@ async def _sync_official(account_id: str = "") -> None:
                         pg.username = uname
             await session.commit()
 
+        from peyja.loop.dispatcher import sync_official_logs_and_conversations
+
         for aid, uname, _ in targets:
             res_posts = await provider.list_posts(aid)
             res_convs: dict[str, object] = {}
@@ -310,8 +312,18 @@ async def _sync_official(account_id: str = "") -> None:
                 res_convs = await provider.get_conversations(aid)
             except OfficialApiError as ce:
                 res_convs = {"warning": str(ce)}
+            async with factory() as s_sync:
+                pg_row = (
+                    await s_sync.execute(select(Page).where(Page.account_id == aid))
+                ).scalar_one_or_none()
+                logs_res = await sync_official_logs_and_conversations(
+                    s_sync, page_id=(int(pg_row.id) if pg_row else None), account_id=aid
+                )
+                await s_sync.commit()
             typer.echo(
-                f"📥 @{uname} ({aid}) → posts={json.dumps(res_posts, ensure_ascii=False)} | conversations={json.dumps(res_convs, ensure_ascii=False)}"
+                f"📥 @{uname} ({aid}) → posts={json.dumps(res_posts, ensure_ascii=False)} | "
+                f"conversations={json.dumps(res_convs, ensure_ascii=False)} | "
+                f"logs={json.dumps(logs_res, ensure_ascii=False)}"
             )
     except OfficialApiError as e:
         typer.echo(f"❌ خطای API رسمی: {e}")
@@ -2088,16 +2100,30 @@ def rehydrate_official_cmd(
         "--fallback-data-api",
         help="اگر وب‌هوک action.list_posts خالی/ناموفق بود، پست‌های عمومی پیج را با Data API واکشی کن",
     ),
+    fetch_conversations: bool = typer.Option(
+        True,
+        "--fetch-conversations/--no-fetch-conversations",
+        help="واکشی پیام‌های چت‌ها و لاگ‌های Sendbox برای استخراج فورواردهای دایرکت",
+    ),
+    repair: bool = typer.Option(
+        True,
+        "--repair/--no-repair",
+        help="پاکسازی عناوین کثیف و قیمت‌های توهمی (مثل حجم به جای میلیون)",
+    ),
     max_media: int = typer.Option(12, "--max-media", min=1, max=60),
 ) -> None:
     """بازپخش وب‌هوک‌های action.list_posts و فورواردهای دایرکت (DM/Echo) + دانلود عکس و بازاستخراج با Qwen-VL."""
     from sqlalchemy import func, or_, select
 
     from peyja.db import ensure_schema, get_session_factory
+    from peyja.ingest.declared import repair_dirty_catalog_items
     from peyja.loop.dispatcher import (
+        dispatch_conversation_message_fetches,
+        extract_conversation_ids_from_payload,
         hydrate_and_extract_official_page,
         ingest_forwarded_dm_events,
         ingest_official_posts_event,
+        sync_official_logs_and_conversations,
     )
     from peyja.models import MediaFile, Page, Product, RawItem, WebhookEvent
 
@@ -2107,6 +2133,9 @@ def rehydrate_official_cmd(
         replayed = 0
         forwarded_replayed = 0
         ingest_archived = 0
+        threads_fetched = 0
+        logs_sync_res: dict[str, object] = {}
+        repair_res: dict[str, object] = {}
         eff_id = page_id
         skipped_webhooks: list[dict[str, object]] = []
         target_username: str | None = None
@@ -2155,6 +2184,14 @@ def rehydrate_official_cmd(
                             }
                         )
                 else:
+                    if fetch_conversations and wh.event_type == "action.conversation_conversations":
+                        cids = extract_conversation_ids_from_payload(wh.payload)
+                        eff_acc = str(wh.account_id or "")
+                        if cids and eff_acc:
+                            fetched = await dispatch_conversation_message_fetches(
+                                eff_acc, cids, max_threads=10
+                            )
+                            threads_fetched += int(fetched.get("requested_threads") or 0)
                     fwd_res = await ingest_forwarded_dm_events(s, wh.payload)
                     if fwd_res is not None:
                         forwarded_replayed += 1
@@ -2187,6 +2224,10 @@ def rehydrate_official_cmd(
                 pg = (await s.execute(select(Page).where(Page.id == eff_id))).scalar_one_or_none()
                 if pg is not None:
                     target_username = pg.username
+            if fetch_conversations and eff_id > 0 and pg is not None and pg.account_id:
+                logs_sync_res = await sync_official_logs_and_conversations(
+                    s, page_id=eff_id, account_id=pg.account_id
+                )
             await s.commit()
 
         if eff_id <= 0:
@@ -2211,6 +2252,9 @@ def rehydrate_official_cmd(
 
         hyd = await hydrate_and_extract_official_page(eff_id)
         async with factory() as s2:
+            if repair:
+                repair_res = await repair_dirty_catalog_items(s2, eff_id)
+                await s2.commit()
             total_products = int(
                 (
                     await s2.execute(
@@ -2254,6 +2298,9 @@ def rehydrate_official_cmd(
             "ok": True,
             "replayed_webhooks": replayed,
             "replayed_forwarded_webhooks": forwarded_replayed,
+            "threads_fetched": threads_fetched,
+            "logs_sync": logs_sync_res,
+            "repair_result": repair_res,
             "skipped_webhooks": skipped_webhooks,
             "data_api_fallback": data_api_fallback,
             "diagnosis_fa": diagnosis_fa,
@@ -2263,6 +2310,25 @@ def rehydrate_official_cmd(
             "total_page_products": total_products,
             **hyd,
         }
+
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("repair-catalog")
+def repair_catalog_cmd(
+    page_id: int = typer.Option(1, "--page-id", help="شناسه صفحه"),
+) -> None:
+    """پاکسازی خودکار عناوین دارای قیمت/واحد و حذف قیمت‌های توهمی (مثل ۲۲۰ میلیون بابت ۲۲۰ میل)."""
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.ingest.declared import repair_dirty_catalog_items
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as s:
+            res = await repair_dirty_catalog_items(s, page_id)
+            await s.commit()
+            return {"ok": True, **res}
 
     typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
 
