@@ -180,6 +180,9 @@ BRAND_ALIASES: dict[str, str] = {
     "pippa": "پیپا",
     "pippa london": "پیپا",
     "بایومارین": "بیومارین",
+    "biomarine": "بیومارین",
+    "skin code": "اسکین کد",
+    "skincode": "اسکین کد",
     "بانس کرل": "باونس کرل",
     "bounce curl": "باونس کرل",
     "dr morning": "دکتر مورنینگ",
@@ -228,11 +231,17 @@ _GENERIC_LATIN_TOKENS = {
 }
 
 
+def _is_known_brand_phrase(phrase: str) -> bool:
+    key = fold(phrase).strip()
+    return key in BRAND_ALIASES or any(fold(b) == key for b in BRANDS)
+
+
 def find_latin_series(text: str | None) -> str | None:
     """تشخیص نام سری/مدل لاتینِ محصول (مثل Rose Done یا Dylan Blue) — ضد حذف در VLM.
 
-    هشتگ‌ها/منشن‌ها/لینک‌ها، برندهای شناخته‌شده، جملات «مشابه رایحه X»، عنوان کالکشن و اختصارهای
-    عمومی (SPF50, POV, BB) کنار گذاشته می‌شوند و از مرز خط عبور نمی‌کند.
+    هشتگ‌ها/منشن‌ها/لینک‌ها، برندهای شناخته‌شده (تک‌واژه‌ای و چندواژه‌ای مثل Sardel Paris)،
+    جملات «مشابه رایحه X»، عنوان کالکشن و اختصارهای عمومی (SPF50, POV, BB) کنار گذاشته
+    می‌شوند و از مرز خط عبور نمی‌کند.
     """
     if not text:
         return None
@@ -243,22 +252,33 @@ def find_latin_series(text: str | None) -> str | None:
     for m in pattern.finditer(cleaned):
         phrase = m.group(1).strip()
         raw_words = phrase.split()
-        while raw_words and (
-            find_brand(raw_words[0]) is not None or canonical_brand(raw_words[0]) != raw_words[0]
-        ):
-            raw_words.pop(0)
+        while raw_words:
+            stripped = False
+            for k in (2, 1):
+                if len(raw_words) >= k:
+                    prefix = " ".join(raw_words[:k])
+                    if _is_known_brand_phrase(prefix) or canonical_brand(prefix) != prefix:
+                        raw_words = raw_words[k:]
+                        stripped = True
+                        break
+            if not stripped:
+                break
         if len(raw_words) < 2:
             continue
         phrase = " ".join(raw_words)
         words = phrase.lower().split()
         if all(w in _GENERIC_LATIN_TOKENS or re.match(r"^spf\d+$", w) for w in words):
             continue
+        if len(words) == 2 and (
+            words[1] in _GENERIC_LATIN_TOKENS or re.match(r"^spf\d+$", words[1])
+        ):
+            continue
         if any(w in {"collection", "friday", "black"} for w in words):
             continue
         before = cleaned[max(0, m.start() - 28) : m.start()]
         if re.search(r"(?:مشابه\s*(?:رایحه|عطر)?|شبیه)\s*(?:عطر\s*)?$", before):
             continue
-        if find_brand(phrase) is not None or canonical_brand(phrase) != phrase:
+        if _is_known_brand_phrase(phrase) or canonical_brand(phrase) != phrase:
             continue
         return phrase
     return None

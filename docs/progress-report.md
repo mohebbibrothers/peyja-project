@@ -1,6 +1,6 @@
 # 📊 گزارش وضعیت پروژه «پیجا» + نقشه‌ی راه گام‌به‌گام
 
-**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.5-sota` — اجرای موفقِ زنده روی cPanel (`12/12 doctor`, `vlm-probe` متن+تصویر `ok` در `437ms/475ms`, **`vlm-gold` ۹۷/۹۷ نمونه با ۰ خطای فنی در `36.7s`**) + **حذف کامل افت هیبرید (`category/name/brand` بدون رگرسیون), کاهش امتناع کاذب و صید قیمت‌های ۲-۳ رقمی در `Qwen-VL-30B`, کالبدشکافی وب‌هوک `action.list_posts` (`payload_summary`, `skipped_webhooks`, `edges/node`) و پشتیبان `--fallback-data-api`** با **۲۰۱ تست سبز (۷۸٫۰۱٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۳»)
+**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.6-sota` — جهش زندهٔ `Qwen-VL-30B` روی cPanel (**`100%` دقت قیمت**, **`92.86%` نام**, **`86.6%` دسته**, **`100%` هیبرید روی قیمت/ویژگی/یادآوری/برند**) + **حذف ۳ افت نهایی هیبرید (`gold-018`/`080`/`092`) + محافظت چنداسلایده (`gold-078`/`085`) + رفع باگ `Crawler.crawl_page` (تمایز Graph ID رسمی از Data API `pk` + `get_media_by_username`) + کالبدشکافی `data.result` وب‌هوک `#42`** با **۲۰۱ تست سبز (۷۸٫۴۵٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۴»)
 
 ---
 
@@ -367,6 +367,21 @@ python -m apps.cli.main doctor
   2. **اصلاح ریشه‌ای پرامپت و اسکیمای `Qwen-VL-30B` (`schema.py` & `pipeline.py`):** تفکیک صریح `extraction_successful=false` (فقط غیرمرتبط، نه پستِ بدون قیمت)، rule شفاف اعداد ۲-۳ رقمی بعد از `قیمت محصول:` (×۱۰۰۰ ← `69000` / `125000` / `53000`), دسته‌بندیِ صریح ابزار مو (`haircare`) و دئوی بدن (`deo_fragrance` حتی زیر `#لوازم_بهداشتی`).
   3. **ردیابیِ رگرسیونِ هیبرید (`packages/peyja/vlm_bench.py`):** افزودن `_hybrid_regressions` در گزارش و `vlm-report.md` برای دیدبانی خودکار عدم افت لایهٔ ترکیبی نسبت به آفلاین.
   4. **کالبدشکافی کامل وب‌هوک `@mmohebbi111` (`dispatcher.py`, `crawler.py`, `apps/cli/main.py`):** افزودن `payload_summary` به `seller-audit`, لیست `skipped_webhooks` و پرچم اختیاری `--fallback-data-api` به `rehydrate-official`, پشتیبانی از ساختار گراف `edges/node` و بازیابی `ig_user_id` در `Crawler.crawl_page`.
+
+---
+
+## گزارش جلسه — دور ۱۴ (`v0.9.6-sota`: جهش `Qwen-VL-30B` + رفع ریشه‌ای کرالر Data-API PK + صفرشدن ۳ رگرسیون هیبرید + حفاظت چندرسانه‌ای)
+
+- **نتیجه‌ی اجرای زنده روی cPanel (`610e78b`):**
+  - `Qwen-VL-30B` خالص: قیمت **`100%`** (`+3.1%`), نام **`92.86%`** (`+11.9%`), دسته **`86.6%`** (`+3.1%`), برند **`79.49%`**, امتناع کاهش از `29` به `25`, کل بنچمارک ۹۷ نمونه در **`36.64s`** با **`0` شکست**؛ هیبرید به **`98%` دسته / `100%` برند / `100%` قیمت / `100%` بازیابی** رسید و تعداد افت‌های هیبرید از ۱۷ به فقط **۳ مورد (`gold-018`, `gold-080`, `gold-092`)** سقوط کرد.
+  - **کشف ریشه‌ای کرالر `@mmohebbi111`:** در `--fallback-data-api` پروفایل با موفقیت ذخیره شد (`raw_items_count=1`) اما `fetched=0` ماند، چون `Crawler.crawl_page` به‌جای استفاده از `profile.ig_user_id` (`pk` واقعی Data API) از `page.ig_user_id` صفحهٔ رسمی (`17841429538161969` — شناسهٔ Graph API) برای درخواست `get_media_page` استفاده می‌کرد؛ و همچنین در وب‌هوک `#42` (`action_status=ok`, `posts_detected=0`) شکل داخلی `data.result` در خلاصه نمایش داده نمی‌شد.
+- **اصلاحات مهندسیِ تکمیلی (`۲۰۱` تست سبز، `۷۸٫۴۵٪` پوشش، `۰` خطای `ruff`/`mypy`):**
+  1. **`Crawler.crawl_page` (`packages/peyja/ingest/crawler.py`):** استفاده از `profile.ig_user_id` برای `get_media_page` بدون دست‌زدن به Graph `page.ig_user_id` رسمی + دو پشتیبان خودکار (`edge_owner_to_timeline_media.edges` داخل پروفایل و `get_media_by_username`) + گزارش `is_private`, `media_count`, `profile_pk` و `fallback_error`.
+  2. **کالبدشکافی `data.result` و پروفایل (`dispatcher.py` & `apps/cli/main.py`):** افزودن `result_type`, `result_len`, `result_keys`, `result_preview` و `latest_profile` به `seller-audit`/`rehydrate-official`, افزایش عمق `_extract_posts_list` به ۸، و پشتیبانی از JSON-string تودرتو و فیلدهای `pk`/`code`/`caption_text`/`image_versions2`.
+  3. **صفرشدن ۳ رگرسیون باقی‌مانده + حفاظت چنداسلایده (`catalog.py` & `pipeline.py`):**
+     - رفع باگِ جداسازی پیشوند برندهای دوکلمه‌ای در `find_latin_series` با `_is_known_brand_phrase` (`Sardel Paris SPF 50+` دیگر `"Paris SPF"` نشت نمی‌دهد و `VERSACE DYLAN BLUE` همچنان `DYLAN BLUE` می‌ماند).
+     - حفاظتِ `prefer_product_name` در برابر جمع محاوره‌ای/نبود فاصله (`اسپریای داو` → `اسپری`، `ضدآفتاب` → `ضد افتاب`) و در عین حال حفظ نام بصری اسلایدهای چندمحصوله (`gold-078` «ژل ابرو» به‌جای کلمهٔ «ادکلن» در کپشن معرفی، `gold-085` «سرم ضد جوش» به‌جای «عطر»).
+     - رد قاطع مسابقات بدون قیمت حتی با ذکر نام برند در `choose_hybrid_category` (`gold-092` رمز آدرا → `None`)، و ارتقای شفافیت قواعد `VLM_SYSTEM_PROMPT` برای ریلزهای فروشگاهی و ابزار مو (`اتو مو / اتو موسافرتی`).
 
 ---
 

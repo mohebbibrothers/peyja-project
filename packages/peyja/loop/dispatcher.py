@@ -405,16 +405,24 @@ async def learn_from_seller_echo(
 _POST_HINT_KEYS = frozenset(
     {
         "id",
+        "pk",
         "media_id",
+        "post_id",
         "shortcode",
+        "code",
         "caption",
+        "caption_text",
         "text",
         "media_url",
         "display_url",
         "image_url",
         "thumbnail_url",
+        "image_versions2",
+        "video_versions",
+        "carousel_media",
         "permalink",
         "timestamp",
+        "taken_at",
         "media_type",
         "children",
     }
@@ -422,8 +430,19 @@ _POST_HINT_KEYS = frozenset(
 
 
 def _extract_posts_list(data: Any, depth: int = 0) -> list[dict[str, Any]]:
-    """استخراج ایمن آرایه پست‌ها از ساختارهای تودرتوی Sendbox / Graph API."""
-    if depth > 4 or data is None:
+    """استخراج ایمن آرایه پست‌ها از ساختارهای تودرتوی Sendbox / Graph API (حتی رشته JSON)."""
+    if depth > 8 or data is None:
+        return []
+    if isinstance(data, str):
+        stripped = data.strip()
+        if stripped.startswith(("{", "[")):
+            import json
+
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                return []
+            return _extract_posts_list(parsed, depth + 1)
         return []
     if isinstance(data, list):
         posts: list[dict[str, Any]] = []
@@ -443,9 +462,13 @@ def _extract_posts_list(data: Any, depth: int = 0) -> list[dict[str, Any]]:
             "list",
             "records",
             "feed",
+            "timeline",
+            "media_items",
+            "results",
             "edges",
             "result",
             "response",
+            "body",
             "output",
             "payload",
             "data",
@@ -510,12 +533,24 @@ async def ingest_official_posts_event(
         ig_id = str(
             raw_post.get("id")
             or raw_post.get("media_id")
+            or raw_post.get("post_id")
+            or raw_post.get("pk")
             or raw_post.get("shortcode")
+            or raw_post.get("code")
             or f"post-{idx}"
         )
         norm = dict(raw_post)
-        if "caption" not in norm and "text" in norm:
-            norm["caption"] = norm["text"]
+        raw_cap = norm.get("caption")
+        if isinstance(raw_cap, dict):
+            norm["caption"] = raw_cap.get("text") or ""
+        elif "caption" not in norm:
+            if isinstance(norm.get("caption_text"), str):
+                norm["caption"] = norm["caption_text"]
+            elif isinstance(norm.get("text"), str):
+                norm["caption"] = norm["text"]
+        if "permalink" not in norm and (norm.get("shortcode") or norm.get("code")):
+            sc = norm.get("shortcode") or norm.get("code")
+            norm["permalink"] = f"https://www.instagram.com/p/{sc}/"
         existing = (
             await session.execute(
                 select(RawItem).where(

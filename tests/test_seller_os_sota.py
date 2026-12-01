@@ -1426,6 +1426,161 @@ def test_hybrid_fusion_zero_regression_multimodal_and_webhook_forensics(
     assert out["skipped_webhooks"][0]["action_status"] == "failed"
     assert "Unsupported action" in out["skipped_webhooks"][0]["action_error"]
 
+    # ۵) رفع کامل ۳ رگرسیون زنده cPanel (gold-018/080/092) + حفاظت از کاروسل چندرسانه‌ای (gold-078)
+    from peyja.extract.catalog import find_latin_series
+
+    assert find_latin_series("ضدآفتاب **Sardel Paris SPF 50+** آبرسان") is None
+    cap_dove_pl = "این اسپریای داو واقعاً یه وایب تمیزی دارن #اسپری_داو #اسپری_خوشبوکننده"
+    off_dove_pl = ExtractionPipeline.extract_signals_fa(cap_dove_pl)
+    fused_dove_pl = hybrid_fuse_dict(
+        cap_dove_pl,
+        off_dove_pl,
+        {
+            "id": "g18",
+            "category": "deo_fragrance",
+            "brand": "داو",
+            "product_name": "اسپریای داو",
+            "abstained": False,
+        },
+    )
+    assert fused_dove_pl["product_name"] == "اسپری"
+
+    cap_sardel = "ضدآفتاب **Sardel Paris SPF 50+** مناسب انواع پوست #ضدآفتاب"
+    off_sardel = ExtractionPipeline.extract_signals_fa(cap_sardel)
+    fused_sardel = hybrid_fuse_dict(
+        cap_sardel,
+        off_sardel,
+        {
+            "id": "g80",
+            "category": "skincare",
+            "brand": "Sardel Paris",
+            "product_name": "ضدآفتاب",
+            "abstained": False,
+        },
+    )
+    assert fused_sardel["product_name"] == "ضد افتاب"
+
+    cap_riddle = (
+        "#جایزه_با_سفیر\nرمز آدرا رو پیدا کن، جایزه ببر!\nشرایط شرکت در قرعه‌کشی\n#آدرا کلاژن"
+    )
+    off_riddle = ExtractionPipeline.extract_signals_fa(cap_riddle)
+    fused_riddle = hybrid_fuse_dict(
+        cap_riddle,
+        off_riddle,
+        {
+            "id": "g92",
+            "category": "skincare",
+            "brand": "آدرا",
+            "product_name": "پک کلاژن",
+            "price_toman": None,
+            "abstained": False,
+        },
+    )
+    assert fused_riddle["category"] is None
+
+    cap_carousel = "اسلایدها رو ورق بزن؛ از عطر و ادکلن و محصولات آرایشی گرفته تا مراقبت پوست! #عطر لوازم_آرایش"
+    off_carousel = ExtractionPipeline.extract_signals_fa(cap_carousel)
+    fused_carousel = hybrid_fuse_dict(
+        cap_carousel,
+        off_carousel,
+        {
+            "id": "g78",
+            "category": "makeup",
+            "brand": "پیپا",
+            "product_name": "ژل ابرو",
+            "price_toman": 2520000,
+            "abstained": False,
+            "products": [
+                {
+                    "name_fa": "ژل ابرو",
+                    "category": "makeup",
+                    "brand": "پیپا",
+                    "price_toman": 2520000,
+                },
+                {"name_fa": "ریمل", "category": "makeup", "brand": "پیپا", "price_toman": 2310000},
+            ],
+        },
+    )
+    assert fused_carousel["category"] == "makeup"
+    assert fused_carousel["price_toman"] == 2520000
+    assert fused_carousel["product_name"] == "ژل ابرو"
+
+    # ۶) استخراج JSON string تودرتو در وب‌هوک + summary فیلد result + کرالر رسمی با PK واقعی Data API
+    nested_json_posts = _extract_posts_list(
+        {
+            "data": {
+                "result": json.dumps(
+                    {
+                        "response": {
+                            "body": {
+                                "data": {"items": [{"pk": "99", "caption_text": "سرم ۵۵۰ تومان"}]}
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    )
+    assert len(nested_json_posts) == 1 and nested_json_posts[0]["pk"] == "99"
+
+    from apps.cli.main import _summarize_webhook_payload
+
+    summ = _summarize_webhook_payload(
+        {"event_type": "action.list_posts", "data": {"success": True, "result": {"data": []}}}
+    )
+    assert summ["result_type"] == "dict"
+    assert summ["result_keys"] == ["data"]
+
+    from peyja.ingest.crawler import Crawler
+    from peyja.provider.base import IgMedia, IgProfile
+
+    class _MockDataProv:
+        def __init__(self) -> None:
+            self.called_ids: list[str] = []
+            self.used_uname_fallback = False
+
+        async def get_user_by_username(self, username: str) -> IgProfile:
+            return IgProfile(
+                ig_user_id="66554433",
+                username=username,
+                is_private=False,
+                media_count=1,
+                raw={"pk": "66554433", "media_count": 1, "is_private": False},
+            )
+
+        async def get_media_page(self, ig_user_id: str, count: int = 12, max_id: str | None = None):
+            self.called_ids.append(ig_user_id)
+            return [], None
+
+        async def get_media_by_username(self, username: str, count: int = 12):
+            self.used_uname_fallback = True
+            return [
+                IgMedia(
+                    ig_media_id="mm_post_1",
+                    media_type="image",
+                    caption="سرم پوست ۶۲۰ تومن",
+                    raw={"pk": "mm_post_1", "caption": {"text": "سرم پوست ۶۲۰ تومن"}},
+                )
+            ]
+
+    async def _test_crawl_official_pk() -> dict[str, object]:
+        prov = _MockDataProv()
+        async with db_mod.get_session_factory()() as s:
+            pg = (await s.execute(select(Page).where(Page.username == "mmohebbi111"))).scalar_one()
+            pg.ig_user_id = "17841429538161969"  # Graph ID رسمی روی پیج
+            await s.commit()
+            res = await Crawler(s, prov).crawl_page("mmohebbi111", download_media=False)  # type: ignore[arg-type]
+            assert prov.called_ids == ["66554433"]  # نه Graph ID!
+            assert prov.used_uname_fallback is True
+            assert res["fetched"] == 1
+            pg_after = (
+                await s.execute(select(Page).where(Page.username == "mmohebbi111"))
+            ).scalar_one()
+            assert pg_after.ig_user_id == "17841429538161969"  # Graph ID رسمی دست‌نخورده
+            return res
+
+    asyncio.run(_test_crawl_official_pk())
+
     get_settings.cache_clear()
     db_mod._engine = None
     db_mod._session_factory = None

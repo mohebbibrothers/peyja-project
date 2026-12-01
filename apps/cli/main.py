@@ -1290,7 +1290,8 @@ async def _vlm_gold(
     typer.echo(
         f"\n⚔️ رو‌در‌رو: بردِ VLM={h2h.get('vlm_wins', 0)} · "
         f"بردِ آفلاین={h2h.get('offline_wins', 0)} · "
-        f"خطای مشترک={h2h.get('both_wrong', 0)}"
+        f"خطای مشترک={h2h.get('both_wrong', 0)} · "
+        f"افت هیبرید={h2h.get('hybrid_regressions', 0)}"
     )
     typer.echo(f"📄 گزارشِ کامل: {report.get('report_path', 'out/vlm-report.md')}")
     typer.echo(f"💾 پیش‌بینی‌ها: {out}")
@@ -1916,16 +1917,48 @@ def seller_audit_cmd(
                 .scalars()
                 .all()
             )
+            latest_profile_raw = (
+                (
+                    await s.execute(
+                        select(RawItem)
+                        .where(RawItem.page_id == eff_id, RawItem.kind == "profile")
+                        .order_by(RawItem.id.desc())
+                        .limit(1)
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            latest_profile = None
+            if latest_profile_raw is not None and isinstance(latest_profile_raw.raw, dict):
+                pr = latest_profile_raw.raw
+                latest_profile = {
+                    "ig_id": latest_profile_raw.ig_id,
+                    "username": pr.get("username"),
+                    "is_private": pr.get("is_private"),
+                    "media_count": (
+                        (pr.get("edge_owner_to_timeline_media") or {}).get("count")
+                        if "edge_owner_to_timeline_media" in pr
+                        else pr.get("media_count")
+                    ),
+                    "follower_count": (
+                        (pr.get("edge_followed_by") or {}).get("count")
+                        if "edge_followed_by" in pr
+                        else pr.get("follower_count")
+                    ),
+                }
             return {
                 "page_id": eff_id,
                 "page_username": pg.username if pg is not None else None,
                 "db_observability": {
                     "raw_items_count": raw_cnt,
                     "media_files_count": mf_cnt,
+                    "latest_profile": latest_profile,
                     "pages": [
                         {
                             "id": p.id,
                             "username": p.username,
+                            "ig_user_id": p.ig_user_id,
                             "source": p.source,
                             "last_synced_at": p.last_synced_at.isoformat()
                             if p.last_synced_at
@@ -1970,6 +2003,7 @@ def _summarize_webhook_payload(payload: object) -> dict[str, object]:
     posts = _extract_posts_list(data) or _extract_posts_list(payload)
     action_status = None
     action_error = None
+    result_summary: dict[str, object] | None = None
     if isinstance(data, dict):
         action_status = data.get("status")
         if action_status is None and "success" in data:
@@ -1977,15 +2011,38 @@ def _summarize_webhook_payload(payload: object) -> dict[str, object]:
         raw_err = data.get("error") or data.get("message") or data.get("detail")
         if raw_err:
             action_error = str(raw_err)[:180]
+        if "result" in data:
+            res_val = data.get("result")
+            r_len = len(res_val) if isinstance(res_val, (list, dict, str)) else None
+            r_keys: list[str] = []
+            if isinstance(res_val, dict):
+                r_keys = sorted(str(k) for k in res_val)[:12]
+            elif isinstance(res_val, list) and res_val and isinstance(res_val[0], dict):
+                r_keys = sorted(str(k) for k in res_val[0])[:12]
+            ev_type = str(payload.get("event_type") or "")
+            r_preview = (
+                str(res_val)[:160]
+                if ev_type.startswith("action.") and res_val not in (None, [], {})
+                else None
+            )
+            result_summary = {
+                "result_type": type(res_val).__name__,
+                "result_len": r_len,
+                "result_keys": r_keys,
+                "result_preview": r_preview,
+            }
     if not action_error and payload.get("error"):
         action_error = str(payload.get("error"))[:180]
-    return {
+    out: dict[str, object] = {
         "top_keys": sorted(payload.keys())[:15],
         "data_keys": data_keys,
         "action_status": action_status,
         "action_error": action_error,
         "posts_detected": len(posts),
     }
+    if result_summary is not None:
+        out.update(result_summary)
+    return out
 
 
 @app.command("rehydrate-official")
