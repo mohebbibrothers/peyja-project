@@ -329,7 +329,8 @@ CATEGORY_FAMILY = {
 }
 
 _IN_STOCK_RE = re.compile(
-    r"(?<![A-Za-z\u0600-\u06ff])موجود(?:ه|ن|ند|است|شد|یم|ین)?(?![A-Za-z\u0600-\u06ff])|شارژ\s*شد"
+    r"(?<![A-Za-z\u0600-\u06ff])موجود(?:ه|ن|ند|است|شد|یم|ین)?(?![A-Za-z\u0600-\u06ff])|"
+    r"شارژ\s*شد|محصولات[^\n]{0,24}✅"
 )
 _OUT_OF_STOCK_RE = re.compile(r"(?:ناموجود|اتمام\s*موجودی|تمام\s*شد)")
 _EXPLICIT_PRICE_ON_REQUEST_RE = re.compile(

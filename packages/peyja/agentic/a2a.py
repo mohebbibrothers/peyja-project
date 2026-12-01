@@ -245,6 +245,8 @@ async def negotiate_a2a_quote(
     requested_discount_pct: float = 0.0,
 ) -> dict[str, Any]:
     """هسته‌ی مذاکره‌ی ایجنت خریدار با ایجنت فروشنده روی قوانین قطعی کریدور و موجودی."""
+    if requested_qty < 1 or requested_qty > 1_000:
+        raise OrderError("invalid_quantity", "تعداد درخواستی باید بین ۱ تا ۱۰۰۰ عدد باشد.")
     items = await query_catalog(session, product_id=product_id, include_rejected=False, limit=1)
     if not items:
         raise OrderError("product_not_found", "محصول پیدا نشد.")
@@ -266,7 +268,7 @@ async def negotiate_a2a_quote(
 
     base_price = int(item["price_toman"])
     req_disc = max(0.0, float(requested_discount_pct))
-    max_corr = float(policy.max_discount_pct or 0.0)
+    max_corr = max(0.0, min(95.0, float(policy.max_discount_pct or 0.0)))
 
     if req_disc <= max_corr + 1e-6:
         applied_disc = req_disc
@@ -281,7 +283,12 @@ async def negotiate_a2a_quote(
         status = "counter"
         seller_note = "تخفیف روی این محصول فعال نیست؛ قیمت مصوب پیشنهاد می‌شود."
 
-    unit_after = int(round((base_price * (1.0 - applied_disc / 100.0)) / 1000.0) * 1000)
+    raw_unit = base_price * (1.0 - applied_disc / 100.0)
+    unit_after = (
+        max(1_000, round(raw_unit / 1000.0) * 1000)
+        if base_price >= 1_000
+        else max(1, round(raw_unit))
+    )
     skey = f"A2A-{uuid.uuid4().hex[:10].upper()}"
     transcript = [
         {
@@ -397,6 +404,17 @@ async def accept_a2a_quote(
         )
     )
     await session.flush()
+    await record_agent_audit(
+        session,
+        page_id=ns.page_id,
+        agent_name="a2a_seller",
+        tool_name="accept_quote",
+        permission_tier="P1",
+        effect="write",
+        verifier_verdict="pass",
+        verifier_reason="تبدیل توافق مذاکره A2A به سفارش رسمی",
+        payload={"session_key": ns.session_key, "order_no": order.order_no, "aico_fee": aico_fee},
+    )
     return {
         "session_key": ns.session_key,
         "agent_aico_fee_toman": aico_fee,
@@ -412,8 +430,13 @@ async def dispatch_a2a_message(
     raw_body: bytes,
 ) -> dict[str, Any]:
     """دروازه‌ی واحد A2A برای تعامل ایجنت‌های خریدار و فروشنده."""
+    if not isinstance(body, dict):
+        raise OrderError("invalid_payload", "بدنه پیام A2A باید یک آبجکت JSON باشد.")
     action = str(body.get("action") or body.get("method") or "")
-    params = body.get("params") or body
+    raw_params = body.get("params")
+    if raw_params is not None and not isinstance(raw_params, dict):
+        raise OrderError("invalid_params", "فیلد params باید یک آبجکت JSON باشد.")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else body
     auth = await verify_and_meter_agent_request(
         session,
         headers=headers,
@@ -424,27 +447,48 @@ async def dispatch_a2a_message(
         action=action or "unknown",
     )
     if action == "discover_catalog":
+        try:
+            lim = int(params.get("limit") or 10)
+        except (TypeError, ValueError) as err:
+            raise OrderError("invalid_params", "مقدار limit نامعتبر است.") from err
         items = await query_catalog(
             session,
             q=str(params.get("query") or ""),
             category=params.get("category"),
             confirmed_only=True,
-            limit=max(1, min(50, int(params.get("limit") or 10))),
+            limit=max(1, min(50, lim)),
         )
         return {"ok": True, "agent": auth, "count": len(items), "items": items}
     if action == "negotiate_quote":
+        import math
+
+        try:
+            pid = int(params["product_id"])
+            raw_qty = params.get("quantity")
+            qty = 1 if raw_qty is None else int(raw_qty)
+            disc = float(params.get("requested_discount_pct") or 0.0)
+        except (KeyError, TypeError, ValueError) as err:
+            raise OrderError(
+                "invalid_params",
+                "پارامترهای product_id، quantity یا requested_discount_pct نامعتبر یا ناقص است.",
+            ) from err
+        if not math.isfinite(disc) or disc < 0.0 or disc > 100.0:
+            raise OrderError("invalid_params", "درصد تخفیف درخواستی باید بین ۰ تا ۱۰۰ باشد.")
         quote = await negotiate_a2a_quote(
             session,
-            product_id=int(params["product_id"]),
+            product_id=pid,
             buyer_agent_id=auth["agent_id"],
-            requested_qty=int(params.get("quantity") or 1),
-            requested_discount_pct=float(params.get("requested_discount_pct") or 0.0),
+            requested_qty=qty,
+            requested_discount_pct=disc,
         )
         return {"ok": True, "agent": auth, "quote": quote}
     if action == "accept_quote":
+        skey = str(params.get("session_key") or "").strip()
+        if not skey:
+            raise OrderError("invalid_params", "فیلد session_key الزامی است.")
         res = await accept_a2a_quote(
             session,
-            session_key=str(params["session_key"]),
+            session_key=skey,
             buyer_id=str(params.get("buyer_id") or auth["agent_id"]),
             buyer_city=str(params.get("buyer_city") or "تهران"),
             idempotency_key=params.get("idempotency_key"),

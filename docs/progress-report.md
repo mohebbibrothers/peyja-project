@@ -1,6 +1,6 @@
 # 📊 گزارش وضعیت پروژه «پیجا» + نقشه‌ی راه گام‌به‌گام
 
-**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.7-sota` — تحلیل کامل لاگ‌های زندهٔ `0430a24` روی cPanel + **تضمین ادغام چندمحصوله‌ایِ بدون افت (`hybrid_fuse_products`، حفظ کامل `32/32` یادآوری و دقت روی `samples.json` و `batch2`) + تشخیص ریشه‌ای نبود `data/media/` روی cPanel (`samples_with_images_attached` + هشدار صریح چندوجهی + رفع برش ۸←۱۶ اسلاید در کاروسل `gold-085`) + حفظ `0` واقعی در `BoxApiDataProvider` + تفکیک DM از `action_error` + صعود `dev (n=97)` به `100.0%` (`0` خطا در شبیه‌سازی کامل و `0` رگرسیون هیبرید)** با **۲۰۲ تست سبز (۷۸٫۵۴٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش «گزارش جلسه — دور ۱۵»)
+**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.8-sota` — تحلیل کامل لاگ‌های زندهٔ `0430a24` + **خودکارسازی یک‌دستوری cPanel از هر مسیر (حتی `~` با شیم خودکار `~/bin/peyja` و `~/.local/bin/peyja` + بازاجرای ایمن `cpanel-sync.sh`) + ارتقای `stock_accuracy` روی `dev` به `96.97%` (`32/33`, رفع `gold-009`) + سخت‌سازی اعتبارسنجی A2A سمت ۴ (`400 invalid_params` به‌جای `500` + ممیزی `accept_quote`) + ادغام چندمحصوله‌ایِ بدون افت (`hybrid_fuse_products`) + ۱۶ اسلاید با تله‌متری `images_missing` + `100.0%` روی `dev (n=97)`** با **۲۰۳ تست سبز** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات در بخش‌های «دور ۱۵» و `docs/ALGO-CRITIQUE.md`)
 
 ---
 
@@ -401,6 +401,10 @@ python -m apps.cli.main doctor
   2. **محور چندوجهی و تله‌متری تصاویر (`pipeline.py`, `vlm_bench.py`, `apps/cli/main.py`):** افزایش سقف نمونه‌برداری اسلایدها از `8` به `16` با رزولوشن تطبیقی `896px` برای >۸ اسلاید، ثبت آمار `samples_expecting_images` / `samples_with_images_attached` / `images_missing` + چاپ `warning` صریح هنگام نبود `data/media/` روی سرور، و ساخت بستهٔ gitignored فقط برای `dev` (`out/peyja-gold-dev-media.tar.gz`, `72` فایل، `11.12 MB`).
   3. **رفع ۱۰۰٪ `samples.json` (`97/97`) و محافظت غیرمحصولی (`pipeline.py`):** افزودن `_STORE_INTRO_CUE_RE` به `body_is_balanced_mixed` و `is_non_product_post` (نجات `gold-055` با حفظ `None` برای `gold-019`/`069`/`073`/`083`) و سخت‌گیرکردن `vlm_has_spec` در برابر `{"name_fa": "محصول"}` (`gold-022` → `None`).
   4. **اصلاحات مشاهده‌پذیری تولید (`boxapi_data.py`, `apps/cli/main.py`):** افزودن `_pick_int` برای حفظ `0` واقعی، جداسازی امن `dm_has_text`/`dm_is_echo` از `action_error`, افزودن `diagnosis_fa` در `rehydrate-official`, افزودن `--max-media` و اسکوپ `Product.page_id` در `build`, و اصلاح `human_review` در `_seller_report`.
+  5. **تجربه‌ی بی‌نقص cPanel، موجودی ویدیویی و سخت‌سازی A2A (`v0.9.8-sota`):**
+     - **همگام‌سازی خودکار از هر مسیر (`scripts/cpanel-sync.sh` و `scripts/peyja.sh`):** پشتیبانی از اجرا مستقیم از `~`، بازاجرای خودکار پس از `git pull` در صورت تغییر خود اسکریپت، نصب خودکار شیمِ سراسری `peyja` در `~/bin/peyja` و `~/.local/bin/peyja`، پشتیبانی از پرچم‌های `--rehydrate` و `--gold` و گزارش آمادهٔ وضعیت `data/media/`.
+     - **ارتقای `stock_accuracy` روی `dev` به `96.97%` (`32/33`):** افزودن الگوی `محصولات ... ✅` (`gold-009` «محصولات داخل ویدیو✅» → `in_stock`).
+     - **سخت‌سازی دروازهٔ `A2A` (`packages/peyja/agentic/a2a.py`):** تبدیل تمام ورودی‌های ناقص یا نامعتبر `negotiate_quote`/`accept_quote`/`discover_catalog` و `quantity <= 0` به `OrderError` تمیز (`HTTP 400`) به‌جای خطای ۵۰۰، سقفِ کریدور تخفیف و افزودن ممیزی `accept_quote` در `record_agent_audit`، به همراه همگام‌سازی `docs/ALGO-CRITIQUE.md`.
 
 ---
 

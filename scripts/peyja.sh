@@ -6,11 +6,13 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# ۱) جست‌وجوی خودکار virtualenv: دستی → هر اپ cPanel (۳.۱۳/۳.۱۲/۳.۱۱) → .venv محلی
+# ۱) جست‌وجوی خودکار virtualenv: دستی → venv فعال جاری → هر اپ cPanel (۳.۱۳/۳.۱۲/۳.۱۱) → .venv محلی
 FOUND_VENV=""
 if [ -n "${PEYJA_VENV:-}" ] && [ -f "${PEYJA_VENV}" ]; then
   FOUND_VENV="${PEYJA_VENV}"
-elif [ -d "${HOME:-}/virtualenv" ]; then
+elif [ -n "${VIRTUAL_ENV:-}" ] && [ -f "${VIRTUAL_ENV}/bin/activate" ]; then
+  FOUND_VENV="${VIRTUAL_ENV}/bin/activate"
+elif [ -n "${HOME:-}" ] && [ -d "${HOME}/virtualenv" ]; then
   for act in $(ls -1r "${HOME}"/virtualenv/*/3.*/bin/activate 2>/dev/null || true); do
     if [ -f "$act" ]; then
       FOUND_VENV="$act"
@@ -29,5 +31,11 @@ else
   echo "هشدار: محیط مجازی پیدا نشد (PEYJA_VENV، ~/virtualenv/*/3.*/bin/activate یا .venv)." >&2
 fi
 
+PY_BIN="$(command -v python || command -v python3 || true)"
+if [ -z "$PY_BIN" ]; then
+  echo "خطا: مفسر python یا python3 در PATH پیدا نشد." >&2
+  exit 1
+fi
+
 cd "$REPO_ROOT"   # دیتابیس/داده‌ها نسبی‌اند؛ اجرا باید از ریشه‌ی اپ باشد
-exec python -m peyja "$@"
+exec "$PY_BIN" -m peyja "$@"

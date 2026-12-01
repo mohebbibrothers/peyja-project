@@ -39,10 +39,12 @@ git checkout -- passenger_wsgi.py
 pip install -e .
 # (جایگزین بدون ترمینال: دکمه‌ی «Run Pip Install» با requirements.txt)
 
-# ۵) همگام‌سازی ۱دستوری پس از هر تغییر کد روی cPanel (از ریشه مخزن ~/peyja اجرا کنید؛ بدون هیچ مسیر ثابت):
-bash scripts/cpanel-sync.sh
-# (خودکار virtualenv را پیدا/فعال می‌کند، git pull می‌زند، وابستگی‌هایی مثل pillow را داخل همان venv می‌بندد،
-#  tmp/restart.txt را لمس می‌کند، و doctor + vlm-probe --chat-test --vision-test + seller-audit را اجرا می‌کند.)
+# ۵) همگام‌سازی ۱دستوری پس از هر تغییر کد روی cPanel (قابل اجرا حتی مستقیم از ~؛ بدون هیچ مسیر ثابت):
+bash /home/kavehncp/peyja/scripts/cpanel-sync.sh
+# (خودکار وارد ریشه مخزن می‌شود، virtualenv را فعال می‌کند، git pull می‌زند،
+#  شیمِ `peyja` را در ~/bin و ~/.local/bin می‌سازد، tmp/restart.txt را لمس می‌کند،
+#  و doctor + vlm-probe --chat-test --vision-test + seller-audit را اجرا می‌کند.
+#  با پرچم‌های `--rehydrate` و `--gold` می‌توانید هم‌زمان بنچمارک را هم اجرا کنید.)
 ```
 
 ## گام ۳ — راه‌اندازی و آزمون

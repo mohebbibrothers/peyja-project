@@ -1801,3 +1801,172 @@ def test_round15_multiproduct_fusion_zero_count_and_multimodal_observability(
         )["category"]
         is None
     )
+
+
+def test_round15b_stock_a2a_validation_and_cpanel_scripts(tmp_path: Path, monkeypatch: Any) -> None:
+    """تست موجودی ویدیویی (`محصولات داخل ویدیو✅`)، اعتبارسنجی کامل A2A، ردیابی درآمد و سلامت اسکریپت‌های cPanel."""
+    import subprocess
+
+    import httpx
+
+    import peyja.db as db_mod
+    from apps.api.main import app as fastapi_app
+    from peyja.agentic.a2a import (
+        accept_a2a_quote,
+        get_agent_billing_summary,
+        negotiate_a2a_quote,
+        register_agent_client,
+        sign_rfc9421_request,
+    )
+    from peyja.commerce.orders import OrderError
+    from peyja.config import get_settings
+    from peyja.extract.pipeline import ExtractionPipeline
+    from peyja.models import Evidence, Offer, Page, Product, SellerPolicy, Variant, utcnow
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'r15b_a2a.db'}")
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+
+    # ۱) موجودی ویدیویی («محصولات داخل ویدیو✅» → in_stock)
+    sig_vid = ExtractionPipeline.extract_signals_fa(
+        "مگه نه دخترا؟!😍\n\nمحصولات داخل ویدیو✅\n\nضد افتاب سنتلا💙\n#محصولات_پوستی"
+    )
+    assert sig_vid["stock_state"] == "in_stock"
+
+    # ۲) سلامت نحوی اسکریپت‌های cPanel (`cpanel-sync.sh` و `peyja.sh`) و اجرای واقعی --help از مسیر ~
+    repo_root = Path(__file__).resolve().parents[1]
+    for sh_name in ("scripts/cpanel-sync.sh", "scripts/peyja.sh"):
+        chk = subprocess.run(
+            ["bash", "-n", str(repo_root / sh_name)], capture_output=True, text=True
+        )
+        assert chk.returncode == 0, chk.stderr
+
+    help_run = subprocess.run(
+        ["bash", str(repo_root / "scripts" / "peyja.sh"), "--help"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+    assert help_run.returncode == 0, help_run.stderr
+    assert "vlm-gold" in help_run.stdout
+
+    # ۳) مسیر کامل A2A + اعتبارسنجی پارامترهای خراب (۴۰۰ به‌جای ۵۰۰) + غیرفعال/بدون‌تخفیف/صورتحساب
+    async def _run_a2a() -> None:
+        await db_mod.ensure_schema()
+        async with db_mod.get_session_factory()() as s:
+            pg = Page(username="a2a_r15", account_id="acc-a2a-r15")
+            s.add(pg)
+            await s.flush()
+            s.add(SellerPolicy(page_id=pg.id, autonomy_level="A3", max_discount_pct=0.0))
+            prod = Product(
+                page_id=pg.id,
+                title_fa="کرم آبرسان کلینیک",
+                category="skincare",
+                attributes={"brand": "کلینیک"},
+                status="confirmed",
+            )
+            s.add(prod)
+            await s.flush()
+            var = Variant(product_id=prod.id, on_hand=5)
+            s.add(var)
+            await s.flush()
+            off = Offer(
+                variant_id=var.id,
+                price_minor=850_000,
+                stock_state="in_stock",
+                stale=False,
+            )
+            s.add(off)
+            await s.flush()
+            s.add(
+                Evidence(
+                    product_id=prod.id,
+                    offer_id=off.id,
+                    source_type="caption",
+                    source_id="r15",
+                    method="price_parser",
+                    confidence=0.95,
+                    verified_by="seller_echo",
+                )
+            )
+            await s.flush()
+            creds1 = await register_agent_client(s, agent_id="r15-agent", name="R15 Agent")
+            # ثبت‌نام مجدد (شاخه update)
+            creds2 = await register_agent_client(
+                s,
+                agent_id="r15-agent",
+                name="R15 Agent v2",
+                fee_per_call_toman=150,
+                fee_per_aico_toman=4000,
+            )
+            assert creds2["hmac_secret"] != creds1["hmac_secret"]
+
+            # وقتی max_discount_pct == 0 است، درخواست ۱۰٪ باید counter با تخفیف ۰٪ بدهد
+            q = await negotiate_a2a_quote(
+                s,
+                product_id=prod.id,
+                buyer_agent_id="r15-agent",
+                requested_qty=1,
+                requested_discount_pct=10.0,
+            )
+            assert q["status"] == "counter" and q["applied_discount_pct"] == 0.0
+
+            # تبدیل توافق به سفارش و ثبت صورتحساب سمت ۴
+            acc = await accept_a2a_quote(
+                s, session_key=q["session_key"], buyer_id="b-r15", idempotency_key="idem-a2a-r15"
+            )
+            assert acc["agent_aico_fee_toman"] == 4000
+            bill = await get_agent_billing_summary(s)
+            assert bill["total_aico_conversions"] >= 1
+
+            # جلسه منقضی یا تکراری خطای OrderError صریح می‌دهد
+            with pytest.raises(OrderError):
+                await accept_a2a_quote(s, session_key=q["session_key"], buyer_id="b-r15")
+            await s.commit()
+            pid = prod.id
+            secret = creds2["hmac_secret"]
+
+        transport = httpx.ASGITransport(app=fastapi_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as cli:
+
+            def _hdr(body_bytes: bytes, nonce: str) -> dict[str, str]:
+                ts = str(int(utcnow().timestamp()))
+                sig = sign_rfc9421_request(
+                    method="POST",
+                    path="/a2a",
+                    timestamp=ts,
+                    nonce=nonce,
+                    body_bytes=body_bytes,
+                    secret=secret,
+                )
+                return {
+                    "Content-Type": "application/json",
+                    "x-agent-id": "r15-agent",
+                    "x-timestamp": ts,
+                    "x-nonce": nonce,
+                    "signature": sig,
+                }
+
+            # پارامتر ناقص نباید ۵۰۰ بدهد؛ باید ۴۰۰ با کد invalid_params برگرداند
+            b_bad = json.dumps({"action": "negotiate_quote", "params": {}}).encode("utf-8")
+            r_bad = await cli.post("/a2a", content=b_bad, headers=_hdr(b_bad, "n-bad-1"))
+            assert r_bad.status_code == 400
+            assert r_bad.json()["detail"]["code"] == "invalid_params"
+
+            b_qty = json.dumps(
+                {"action": "negotiate_quote", "product_id": pid, "quantity": 0}
+            ).encode("utf-8")
+            r_qty = await cli.post("/a2a", content=b_qty, headers=_hdr(b_qty, "n-bad-2"))
+            assert r_qty.status_code == 400
+            assert r_qty.json()["detail"]["code"] == "invalid_quantity"
+
+            b_disc = json.dumps({"action": "discover_catalog", "query": "کلینیک"}).encode("utf-8")
+            r_disc = await cli.post("/a2a", content=b_disc, headers=_hdr(b_disc, "n-disc-1"))
+            assert r_disc.status_code == 200
+            assert r_disc.json()["count"] >= 1
+
+    asyncio.run(_run_a2a())
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
