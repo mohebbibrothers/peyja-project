@@ -16,7 +16,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from peyja.config import get_settings
-from peyja.extract.pipeline import ExtractionPipeline, build_canonical_key
+from peyja.extract.pipeline import (
+    ExtractionPipeline,
+    build_canonical_key,
+    build_clean_title_fa,
+    extract_pack_specs,
+    restore_fa_surface,
+    strip_price_pack_and_volume,
+)
 from peyja.models import Evidence, Offer, Page, Product, RawItem, Variant, utcnow
 
 
@@ -75,21 +82,27 @@ async def ingest_seller_declared(
 
     specs = ExtractionPipeline.extract_multi_fa(combined) if combined else []
     used_vlm = False
-    if image_paths and ai is not None:
+    if ai is not None and (image_paths or combined):
         pipe = ExtractionPipeline(session, ai=ai)
-        vlm = await pipe._vlm_extract_raw(combined, image_paths=list(image_paths))
+        vlm = await pipe._vlm_extract_raw(combined, image_paths=list(image_paths or []))
         if vlm is not None and vlm.extraction_successful:
             used_vlm = True
             if vlm.products:
                 vlm_specs = [
                     {
-                        "title": p.name_fa or vlm.title_fa or "محصول اعلام‌شده",
+                        "title": build_clean_title_fa(
+                            pname=p.name_fa,
+                            brand=p.brand or vlm.brand,
+                            category=p.category or vlm.category,
+                            source_text=combined,
+                        ),
                         "product_name": p.name_fa,
                         "brand": p.brand or vlm.brand,
                         "category": p.category or vlm.category,
                         "colors": p.colors or vlm.colors,
                         "shades": p.shades or vlm.shades,
                         "sizes": p.sizes or vlm.sizes,
+                        "volume_ml": vlm.volume_ml,
                         "price_toman": p.price_toman,
                         "stock_state": p.stock_state
                         if p.stock_state != "unknown"
@@ -101,13 +114,19 @@ async def ingest_seller_declared(
             else:
                 vlm_specs = [
                     {
-                        "title": vlm.title_fa or vlm.product_name or "محصول اعلام‌شده",
+                        "title": build_clean_title_fa(
+                            pname=vlm.product_name or vlm.title_fa,
+                            brand=vlm.brand,
+                            category=vlm.category,
+                            source_text=combined,
+                        ),
                         "product_name": vlm.product_name,
                         "brand": vlm.brand,
                         "category": vlm.category,
                         "colors": vlm.colors,
                         "shades": vlm.shades,
                         "sizes": vlm.sizes,
+                        "volume_ml": vlm.volume_ml,
                         "price_toman": vlm.price_toman,
                         "stock_state": vlm.stock_state,
                         "confidence": max(float(vlm.confidence), 0.7),
@@ -117,7 +136,7 @@ async def ingest_seller_declared(
                 specs = vlm_specs
             elif vlm_specs:
                 vs = vlm_specs[0]
-                for k in ("product_name", "brand", "category", "price_toman"):
+                for k in ("product_name", "brand", "category", "price_toman", "volume_ml"):
                     if not specs[0].get(k) and vs.get(k):
                         specs[0][k] = vs[k]
                 for lk in ("colors", "shades", "sizes"):
@@ -132,11 +151,26 @@ async def ingest_seller_declared(
     method = "voice_note" if audio_path else ("vlm_photo" if used_vlm else "declared_text")
 
     for sp in specs:
-        pname = sp.get("product_name")
+        src_span = str(sp.get("span") or combined or "")
+        raw_pname = sp.get("product_name")
+        if isinstance(raw_pname, str) and raw_pname.strip():
+            stripped_pn = strip_price_pack_and_volume(raw_pname)
+            pname: str | None = restore_fa_surface(stripped_pn or raw_pname.strip(), src_span)
+        else:
+            pname = None
         brand = sp.get("brand")
         cat = sp.get("category")
         price = sp.get("price_toman")
-        title = str(sp.get("title") or sp.get("span") or pname or "محصول اعلام‌شده")[:80]
+        pack_meta = extract_pack_specs(src_span)
+        vol_ml = sp.get("volume_ml") or pack_meta.get("volume_ml")
+        pack_unit = sp.get("pack_unit") or pack_meta.get("pack_unit")
+        pack_count = sp.get("pack_count") or pack_meta.get("pack_count")
+        title = build_clean_title_fa(
+            pname=pname,
+            brand=brand,
+            category=cat,
+            source_text=src_span,
+        )
         if not (pname or brand or cat or price):
             continue
 
@@ -179,18 +213,25 @@ async def ingest_seller_declared(
                 var.version += 1
             merged += 1
         else:
+            attrs_payload: dict[str, Any] = {
+                "product_name": pname,
+                "brand": brand,
+                "colors": sp.get("colors") or [],
+                "shades": sp.get("shades") or [],
+                "sizes": sp.get("sizes") or [],
+            }
+            if vol_ml is not None:
+                attrs_payload["volume_ml"] = vol_ml
+            if pack_unit is not None:
+                attrs_payload["pack_unit"] = pack_unit
+            if pack_count is not None:
+                attrs_payload["pack_count"] = pack_count
             prod = Product(
                 page_id=page_id,
                 title_fa=title,
                 canonical_key=c_key,
                 category=cat,
-                attributes={
-                    "product_name": pname,
-                    "brand": brand,
-                    "colors": sp.get("colors") or [],
-                    "shades": sp.get("shades") or [],
-                    "sizes": sp.get("sizes") or [],
-                },
+                attributes=attrs_payload,
                 status=target_status,
             )
             session.add(prod)
@@ -228,7 +269,15 @@ async def ingest_seller_declared(
                 "product_id": prod.id,
                 "variant_id": var.id,
                 "title_fa": prod.title_fa,
+                "product_name": pname,
+                "brand": brand,
+                "category": cat,
+                "sizes": sp.get("sizes") or [],
+                "volume_ml": vol_ml,
+                "pack_unit": pack_unit,
+                "pack_count": pack_count,
                 "price_toman": price,
+                "needs_price": price is None,
                 "status": prod.status,
                 "on_hand": var.on_hand,
                 "merged": existing is not None,

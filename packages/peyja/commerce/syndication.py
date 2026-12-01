@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import html
 from typing import Any
 
 from sqlalchemy import select
@@ -198,62 +197,7 @@ async def search_buyer_marketplace(
 
 
 def render_marketplace_html(data: dict[str, Any]) -> str:
-    """صفحه‌ی ویترین عمومی خریداران پیجا (چندفروشگاهی + حفاظت امانی + آماده تعامل ایجنت)."""
-    items = data.get("items") or []
-    cards = []
-    for it in items:
-        pid = int(it.get("id") or 0)
-        vid = int(it.get("variant_id") or 0)
-        title = html.escape(str(it.get("title_fa") or "محصول"))
-        seller = html.escape(str(it.get("seller") or "فروشگاه تأییدشده"))
-        cat = html.escape(str(it.get("category") or "cosmetics"))
-        price = int(it.get("price_toman") or 0)
-        price_str = f"{price:,} تومان" if price else "استعلام قیمت"
-        buy_btn = (
-            f'<button type="button" class="btn" onclick="mpBuy({vid},{pid},\'{title}\',{price})">🛒 خرید با ضمانت پیجا</button>'
-            if price and vid
-            else ""
-        )
-        cards.append(
-            f'<div class="card"><div class="meta">@{seller} · {cat}</div>'
-            f'<h3>{title}</h3><div class="price">{price_str}</div>{buy_btn}</div>'
-        )
-    cards_html = (
-        "\n".join(cards)
-        or '<div class="card" style="grid-column:1/-1;text-align:center;padding:1.5rem">'
-        '<h3 style="margin-top:0">هنوز کالای تأییدشده در ویترین عمومی منتشر نشده است</h3>'
-        '<p class="meta">فروشندگان می‌توانند کالاها را از صفحه اینستاگرام یا در ۲ دقیقه با ویس/عکس/متن ثبت و تأیید کنند:</p>'
-        '<div style="display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap;margin-top:.6rem">'
-        '<a class="btn" style="text-decoration:none" href="/dashboard">🎙️ ورود سریع به داشبورد فروشنده</a>'
-        '<a class="btn" style="background:#334155;text-decoration:none" href="/catalog">🛍️ کنسول تأیید /catalog</a>'
-        "</div></div>"
-    )
-    return f"""<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>بازارچه‌ی تخصصی لوازم آرایشی پیجا</title>
-<style>
-body{{font-family:Tahoma,sans-serif;background:#090d16;color:#f1f5f9;margin:0;padding:1.5rem}}
-.wrap{{max-width:1100px;margin:0 auto}}
-.hdr{{display:flex;justify-content:space-between;flex-wrap:wrap;gap:1rem;align-items:center;margin-bottom:1.2rem}}
-.pill{{background:#1e293b;border:1px solid #334155;padding:.35rem .75rem;border-radius:999px;font-size:.82rem}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:1rem}}
-.card{{background:#111827;border:1px solid #1f2937;border-radius:.9rem;padding:1rem;display:flex;flex-direction:column;gap:.55rem}}
-.meta{{color:#94a3b8;font-size:.8rem}}
-.price{{font-weight:700;color:#38bdf8;margin-top:auto}}
-.btn{{background:#059669;color:#fff;border:0;border-radius:.5rem;padding:.5rem;cursor:pointer;font-family:inherit}}
-</style></head><body><div class="wrap">
-<div class="hdr"><div><h1 style="margin:0">✨ بازارچه‌ی لوازم آرایشی پیجا</h1>
-<div class="meta">خرید مستقیم با حفاظت امانی (Escrow) و تضمین قیمت مدرک‌محور · کشف ماشینی: <code>/.well-known/agent.json</code> · <code>/mcp</code></div></div>
-<div style="display:flex;gap:.5rem"><span class="pill">فروشگاه‌ها: {data.get("active_shops", 0)}</span>
-<span class="pill">کالاهای تأییدشده: {data.get("count", 0)}</span></div></div>
-<div class="grid">{cards_html}</div></div>
-<script>
-async function mpBuy(vid,pid,title,price){{
-  var phone=prompt('خرید امن '+title+' ('+price.toLocaleString()+' ت)\\nشماره موبایل یا شناسه خریدار را وارد کنید:');
-  if(!phone)return;
-  var r=await fetch('/api/v1/checkout',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{variant_id:vid,quantity:1,buyer_id:phone,buyer_phone:phone,buyer_city:'تهران',channel:'marketplace',agent_initiated:false,buyer_fee_pct:1.5}})}});
-  var d=await r.json();
-  if(!r.ok){{alert('خطا: '+JSON.stringify(d));return;}}
-  alert('سفارش ثبت شد: '+d.order.order_no+' | مبلغ کل (با کارمزد حفاظت پیجا و ارسال): '+Number(d.order.total_toman).toLocaleString()+' تومان');
-}}
-</script></body></html>"""
+    """نمایندگی رندر بازارچه عمومی پیجا از ماژول اختصاصی UI (`packages/peyja/ui/marketplace.py`)."""
+    from peyja.ui.marketplace import render_marketplace_html as _render_marketplace_ui
+
+    return _render_marketplace_ui(data)

@@ -595,6 +595,392 @@ def _extract_official_media_urls(raw_post: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(urls))
 
 
+_IG_URL_RE = re.compile(
+    r"https?://(?:www\.)?instagram\.com/(?:p|reel|tv)/([A-Za-z0-9_-]{4,40})",
+    re.IGNORECASE,
+)
+_FORWARD_ATTACHMENT_TYPES = frozenset(
+    {
+        "ig_reel",
+        "ig_post",
+        "share",
+        "media_share",
+        "reel",
+        "image",
+        "video",
+        "story_mention",
+        "fallback",
+        "template",
+        "generic",
+    }
+)
+
+
+def _extract_urls_recursive(node: Any, out: list[str]) -> None:
+    if isinstance(node, dict):
+        for k in (
+            "url",
+            "image_url",
+            "thumbnail_url",
+            "media_url",
+            "display_url",
+            "preview_url",
+            "file_url",
+        ):
+            v = node.get(k)
+            if (
+                isinstance(v, str)
+                and v.startswith(("http://", "https://"))
+                and not _IG_URL_RE.match(v)
+            ):
+                out.append(v)
+        for sub_k in ("image_data", "video_data", "payload", "target"):
+            if sub_k in node:
+                _extract_urls_recursive(node[sub_k], out)
+        for list_k in ("elements", "media_urls"):
+            if isinstance(node.get(list_k), list):
+                for el in node[list_k]:
+                    _extract_urls_recursive(el, out)
+    elif (
+        isinstance(node, str)
+        and node.startswith(("http://", "https://"))
+        and not _IG_URL_RE.match(node)
+    ):
+        out.append(node)
+
+
+def _collect_ig_links_and_shortcodes(text: str | None) -> tuple[list[str], list[str]]:
+    if not text:
+        return [], []
+    permalinks: list[str] = []
+    shortcodes: list[str] = []
+    for m in _IG_URL_RE.finditer(text):
+        permalinks.append(m.group(0))
+        shortcodes.append(m.group(1))
+    return list(dict.fromkeys(permalinks)), list(dict.fromkeys(shortcodes))
+
+
+def _iter_conversation_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """استخراج یکپارچه‌ی پیام‌ها از هر ساختار وب‌هوک زنده یا پاسخ action.conversation*."""
+    msgs: list[dict[str, Any]] = []
+    data = payload.get("data") or {}
+
+    def _collect_list(seq: Any, force_echo: bool = False) -> None:
+        if not isinstance(seq, list):
+            return
+        for it in seq:
+            if isinstance(it, dict):
+                copy_it = dict(it)
+                if force_echo:
+                    copy_it.setdefault("_force_echo", True)
+                msgs.append(copy_it)
+
+    if isinstance(data, dict):
+        _collect_list(data.get("messaging"))
+        _collect_list(data.get("messages"))
+        _collect_list(data.get("echoes"), force_echo=True)
+        # ساختارهای Graph API در پاسخ action.conversation_conversations / action.conversation_messages
+        for container_k in ("conversations", "items", "records", "list", "results", "data"):
+            container = data.get(container_k)
+            if isinstance(container, dict) and isinstance(container.get("data"), list):
+                container = container.get("data")
+            if isinstance(container, list):
+                for entry in container:
+                    if not isinstance(entry, dict):
+                        continue
+                    if any(k in entry for k in ("message", "attachments", "shares", "text")):
+                        msgs.append(entry)
+                    nested_msgs = entry.get("messages")
+                    if isinstance(nested_msgs, dict) and isinstance(nested_msgs.get("data"), list):
+                        _collect_list(nested_msgs["data"])
+                    elif isinstance(nested_msgs, list):
+                        _collect_list(nested_msgs)
+    _collect_list(payload.get("messaging"))
+    _collect_list(payload.get("messages"))
+    for ent in payload.get("entry") or []:
+        if isinstance(ent, dict):
+            _collect_list(ent.get("messaging"))
+    if not msgs and ("message" in payload or "sender" in payload):
+        msgs.append(payload)
+    return msgs
+
+
+def extract_forwarded_dm_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """استخراج پست‌ها/ریلزها/محصولات فورواردشده از پیام‌های دایرکت و echo فروشنده."""
+    raw_msgs = _iter_conversation_messages(payload)
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for msg_idx, item in enumerate(raw_msgs):
+        raw_msg = item.get("message")
+        msg: dict[str, Any] = raw_msg if isinstance(raw_msg, dict) else item
+        sender = item.get("sender") or item.get("from") or {}
+        recipient = item.get("recipient") or {}
+        is_echo = bool(
+            item.get("_force_echo")
+            or msg.get("is_echo")
+            or (
+                bool(recipient.get("id"))
+                and sender.get("id")
+                and sender.get("id") == recipient.get("id")
+            )
+            or str(payload.get("event_type", "")).lower() in ("echo", "message_echoes")
+        )
+        raw_txt = raw_msg if isinstance(raw_msg, str) else msg.get("text")
+        text = str(raw_txt or "").strip()
+        # نادیده‌گرفتن پیام‌های خود ربات
+        if any(marker in text for marker in _BOT_REPLY_MARKERS):
+            continue
+
+        mid = str(msg.get("mid") or msg.get("id") or item.get("id") or f"m{msg_idx}")
+        atts_raw: Any = msg.get("attachments") or item.get("attachments") or []
+        if isinstance(atts_raw, dict):
+            atts_raw = atts_raw.get("data") or []
+        shares_raw: Any = msg.get("shares") or item.get("shares") or []
+        if isinstance(shares_raw, dict):
+            shares_raw = shares_raw.get("data") or []
+
+        candidates: list[dict[str, Any]] = []
+        if isinstance(atts_raw, list):
+            for a_idx, att in enumerate(atts_raw):
+                if not isinstance(att, dict):
+                    continue
+                atype = str(att.get("type") or att.get("mime_type") or "").lower()
+                raw_pl = att.get("payload")
+                pl: dict[str, Any] = raw_pl if isinstance(raw_pl, dict) else att
+                att_text_bits = [
+                    str(pl.get(k) or "").strip()
+                    for k in ("title", "caption", "description", "subtitle", "name")
+                    if pl.get(k)
+                ]
+                urls: list[str] = []
+                _extract_urls_recursive(att, urls)
+                link_src = " ".join(
+                    str(v)
+                    for v in (
+                        pl.get("url"),
+                        pl.get("permalink"),
+                        pl.get("link"),
+                        att.get("url"),
+                        text,
+                    )
+                    if isinstance(v, str)
+                )
+                permalinks, shortcodes = _collect_ig_links_and_shortcodes(link_src)
+                if pl.get("shortcode") and str(pl["shortcode"]) not in shortcodes:
+                    shortcodes.append(str(pl["shortcode"]))
+                media_id = str(
+                    pl.get("ig_post_id")
+                    or pl.get("reel_video_id")
+                    or pl.get("media_id")
+                    or pl.get("id")
+                    or ""
+                )
+                # فیلتر: فقط پیوست اشتراک‌گذاری/مدیا/پست/ریلز یا پیوست دارای محتوای محصول/لینک اینستاگرام
+                is_relevant = (
+                    atype in _FORWARD_ATTACHMENT_TYPES
+                    or bool(shortcodes)
+                    or bool(media_id)
+                    or bool(att_text_bits and (urls or is_echo))
+                )
+                if not is_relevant:
+                    continue
+                cap_parts = list(dict.fromkeys([*att_text_bits, *([text] if text else [])]))
+                caption = "\n".join(p for p in cap_parts if p).strip()
+                sc = shortcodes[0] if shortcodes else None
+                permalink = (
+                    permalinks[0]
+                    if permalinks
+                    else (f"https://www.instagram.com/p/{sc}/" if sc else None)
+                )
+                ig_id = f"fwd:{media_id or sc or mid}:{a_idx}"
+                candidates.append(
+                    {
+                        "ig_id": ig_id,
+                        "media_id": media_id or None,
+                        "shortcode": sc,
+                        "permalink": permalink,
+                        "caption": caption,
+                        "media_urls": list(dict.fromkeys(urls)),
+                        "attachment_type": atype or "share",
+                        "is_echo": is_echo,
+                        "mid": mid,
+                    }
+                )
+
+        if isinstance(shares_raw, list):
+            for s_idx, sh in enumerate(shares_raw):
+                if not isinstance(sh, dict):
+                    continue
+                link = str(sh.get("link") or "")
+                permalinks, shortcodes = _collect_ig_links_and_shortcodes(f"{link} {text}")
+                cap_bits = [
+                    str(sh.get(k) or "").strip() for k in ("name", "description") if sh.get(k)
+                ]
+                if text:
+                    cap_bits.append(text)
+                urls = []
+                _extract_urls_recursive(sh, urls)
+                sc = shortcodes[0] if shortcodes else None
+                sh_id = str(sh.get("id") or sc or mid)
+                candidates.append(
+                    {
+                        "ig_id": f"fwd:{sh_id}:s{s_idx}",
+                        "media_id": str(sh.get("id") or "") or None,
+                        "shortcode": sc,
+                        "permalink": link or (permalinks[0] if permalinks else None),
+                        "caption": "\n".join(dict.fromkeys(b for b in cap_bits if b)),
+                        "media_urls": list(dict.fromkeys(urls)),
+                        "attachment_type": "share",
+                        "is_echo": is_echo,
+                        "mid": mid,
+                    }
+                )
+
+        if not candidates and text:
+            permalinks, shortcodes = _collect_ig_links_and_shortcodes(text)
+            for l_idx, sc in enumerate(shortcodes):
+                candidates.append(
+                    {
+                        "ig_id": f"fwd:{sc}:{mid}:{l_idx}",
+                        "media_id": None,
+                        "shortcode": sc,
+                        "permalink": permalinks[l_idx]
+                        if l_idx < len(permalinks)
+                        else f"https://www.instagram.com/p/{sc}/",
+                        "caption": re.sub(_IG_URL_RE, "", text).strip(),
+                        "media_urls": [],
+                        "attachment_type": "ig_link",
+                        "is_echo": is_echo,
+                        "mid": mid,
+                    }
+                )
+
+        for cand in candidates:
+            if cand["ig_id"] not in seen_ids:
+                seen_ids.add(cand["ig_id"])
+                out.append(cand)
+    return out
+
+
+async def ingest_forwarded_dm_events(
+    session: AsyncSession,
+    payload: dict[str, Any],
+    *,
+    page_id: int | None = None,
+    enrich_data_api: bool = True,
+) -> dict[str, Any] | None:
+    """تبدیل پست‌ها و اشتراک‌های فورواردشده در دایرکت به RawItem(kind='dm_forward') و استخراج کاتالوگ."""
+    forwarded = extract_forwarded_dm_items(payload)
+    if not forwarded:
+        return None
+
+    account_id = str(payload.get("account_id") or "")
+    data = payload.get("data") or {}
+    username = str(
+        (data.get("username") if isinstance(data, dict) else None) or payload.get("username") or ""
+    )
+
+    page: Page | None = None
+    if page_id is not None:
+        page = (await session.execute(select(Page).where(Page.id == page_id))).scalar_one_or_none()
+    if page is None and account_id:
+        page = (
+            await session.execute(select(Page).where(Page.account_id == account_id))
+        ).scalar_one_or_none()
+    if page is None and username:
+        page = (
+            await session.execute(select(Page).where(Page.username == username))
+        ).scalar_one_or_none()
+    if page is None:
+        uname = username or f"official_{(account_id or 'page')[:12]}"
+        page = Page(username=uname, source="official", account_id=account_id or None)
+        session.add(page)
+        await session.flush()
+
+    # تکمیل خودکار کپشن/عکس پست‌های فورواردشده با Data API اگر فقط لینک/shortcode آمده باشد
+    if enrich_data_api:
+        from peyja.config import get_settings
+
+        settings = get_settings()
+        if settings.boxapi_data_token:
+            from peyja.provider.boxapi_data import BoxApiDataProvider
+
+            prov = BoxApiDataProvider()
+            try:
+                for fwd in forwarded:
+                    if fwd.get("caption") and fwd.get("media_urls"):
+                        continue
+                    ig_m = None
+                    try:
+                        if fwd.get("shortcode"):
+                            ig_m = await prov.get_media_by_shortcode(str(fwd["shortcode"]))
+                        elif fwd.get("media_id"):
+                            ig_m = await prov.get_media_by_id(str(fwd["media_id"]))
+                    except Exception as exc:
+                        _log.debug("تکمیل Data API برای فوروارد ناموفق بود: %s", exc)
+                    if ig_m is not None:
+                        if ig_m.caption and ig_m.caption not in str(fwd.get("caption") or ""):
+                            fwd["caption"] = "\n".join(
+                                p for p in (fwd.get("caption"), ig_m.caption) if p
+                            ).strip()
+                        if ig_m.media_urls:
+                            fwd["media_urls"] = list(
+                                dict.fromkeys([*(fwd.get("media_urls") or []), *ig_m.media_urls])
+                            )
+                        if ig_m.permalink and not fwd.get("permalink"):
+                            fwd["permalink"] = ig_m.permalink
+            finally:
+                await prov.aclose()
+
+    archived = 0
+    for fwd in forwarded:
+        norm = {
+            "caption": fwd.get("caption") or "",
+            "media_urls": fwd.get("media_urls") or [],
+            "permalink": fwd.get("permalink"),
+            "shortcode": fwd.get("shortcode"),
+            "media_id": fwd.get("media_id"),
+            "attachment_type": fwd.get("attachment_type"),
+            "is_echo": bool(fwd.get("is_echo")),
+            "source": "dm_forward",
+            "mid": fwd.get("mid"),
+        }
+        existing = (
+            await session.execute(
+                select(RawItem).where(
+                    RawItem.page_id == page.id,
+                    RawItem.kind == "dm_forward",
+                    RawItem.ig_id == fwd["ig_id"],
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            old_raw = existing.raw if isinstance(existing.raw, dict) else {}
+            if not norm["caption"] and old_raw.get("caption"):
+                norm["caption"] = old_raw["caption"]
+            if not norm["media_urls"] and old_raw.get("media_urls"):
+                norm["media_urls"] = old_raw["media_urls"]
+            existing.raw = norm
+            existing.fetched_at = utcnow()
+        else:
+            session.add(RawItem(page_id=page.id, kind="dm_forward", ig_id=fwd["ig_id"], raw=norm))
+        archived += 1
+    await session.flush()
+
+    from peyja.extract.pipeline import ExtractionPipeline
+
+    page.last_synced_at = utcnow()
+    stats = await ExtractionPipeline(session, ai=None).run_for_page(page.id)
+    _log.info(
+        "📨 فورواردهای دایرکت (@%s): %s آیتم ← %s محصول",
+        page.username,
+        archived,
+        stats.get("products", 0),
+    )
+    return {"page_id": page.id, "username": page.username, "forwarded": archived, **stats}
+
+
 async def hydrate_and_extract_official_page(
     page_id: int,
     *,
@@ -633,7 +1019,10 @@ async def hydrate_and_extract_official_page(
                     (
                         await session.execute(
                             select(RawItem)
-                            .where(RawItem.page_id == page_id, RawItem.kind == "media")
+                            .where(
+                                RawItem.page_id == page_id,
+                                RawItem.kind.in_(("media", "dm_forward")),
+                            )
                             .order_by(RawItem.id.desc())
                         )
                     )
@@ -681,7 +1070,8 @@ async def hydrate_and_extract_official_page(
                     (
                         await session.execute(
                             select(RawItem).where(
-                                RawItem.page_id == page_id, RawItem.kind == "media"
+                                RawItem.page_id == page_id,
+                                RawItem.kind.in_(("media", "dm_forward")),
                             )
                         )
                     )

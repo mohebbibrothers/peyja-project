@@ -239,6 +239,40 @@ class BoxApiDataProvider:
         items = self._body(data).get("items", []) or []
         return [self._normalize_media(it) for it in items]
 
+    async def get_media_by_shortcode(self, shortcode: str) -> IgMedia | None:
+        """دریافت جزییات کامل پست/ریلز از طریق shortcode (مفید برای پست‌های فورواردشده در دایرکت)."""
+        clean_sc = shortcode.strip().strip("/")
+        if not clean_sc:
+            return None
+        data = await self._call("media", "get_info_by_shortcode", {"shortcode": clean_sc})
+        body = self._body(data)
+        items = body.get("items") or []
+        cand = (
+            items[0]
+            if isinstance(items, list) and items
+            else (body.get("media") or body.get("data") or body)
+        )
+        if not isinstance(cand, dict) or not (cand.get("pk") or cand.get("id") or cand.get("code")):
+            return None
+        return self._normalize_media(cand)
+
+    async def get_media_by_id(self, ig_media_id: str) -> IgMedia | None:
+        """دریافت جزییات کامل پست/ریلز از طریق media_id."""
+        clean_id = str(ig_media_id or "").strip()
+        if not clean_id:
+            return None
+        data = await self._call("media", "get_info_by_id", {"id": clean_id})
+        body = self._body(data)
+        items = body.get("items") or []
+        cand = (
+            items[0]
+            if isinstance(items, list) and items
+            else (body.get("media") or body.get("data") or body)
+        )
+        if not isinstance(cand, dict) or not (cand.get("pk") or cand.get("id") or cand.get("code")):
+            return None
+        return self._normalize_media(cand)
+
     # ----- Comments -----
     async def get_comments(self, ig_media_id: str) -> list[IgComment]:
         data = await self._call("media", "get_comments", {"id": ig_media_id})

@@ -304,8 +304,15 @@ async def _sync_official(account_id: str = "") -> None:
             await session.commit()
 
         for aid, uname, _ in targets:
-            res = await provider.list_posts(aid)
-            typer.echo(f"📥 @{uname} ({aid}) → {json.dumps(res, ensure_ascii=False)}")
+            res_posts = await provider.list_posts(aid)
+            res_convs: dict[str, object] = {}
+            try:
+                res_convs = await provider.get_conversations(aid)
+            except OfficialApiError as ce:
+                res_convs = {"warning": str(ce)}
+            typer.echo(
+                f"📥 @{uname} ({aid}) → posts={json.dumps(res_posts, ensure_ascii=False)} | conversations={json.dumps(res_convs, ensure_ascii=False)}"
+            )
     except OfficialApiError as e:
         typer.echo(f"❌ خطای API رسمی: {e}")
         raise typer.Exit(code=1) from e
@@ -2083,12 +2090,13 @@ def rehydrate_official_cmd(
     ),
     max_media: int = typer.Option(12, "--max-media", min=1, max=60),
 ) -> None:
-    """بازپخش وب‌هوک‌های action.list_posts ذخیره‌شده + دانلود عکس و بازاستخراج با Qwen-VL."""
+    """بازپخش وب‌هوک‌های action.list_posts و فورواردهای دایرکت (DM/Echo) + دانلود عکس و بازاستخراج با Qwen-VL."""
     from sqlalchemy import func, or_, select
 
     from peyja.db import ensure_schema, get_session_factory
     from peyja.loop.dispatcher import (
         hydrate_and_extract_official_page,
+        ingest_forwarded_dm_events,
         ingest_official_posts_event,
     )
     from peyja.models import MediaFile, Page, Product, RawItem, WebhookEvent
@@ -2097,6 +2105,7 @@ def rehydrate_official_cmd(
         await ensure_schema()
         factory = get_session_factory()
         replayed = 0
+        forwarded_replayed = 0
         ingest_archived = 0
         eff_id = page_id
         skipped_webhooks: list[dict[str, object]] = []
@@ -2110,6 +2119,10 @@ def rehydrate_official_cmd(
                             or_(
                                 WebhookEvent.event_type == "action.list_posts",
                                 WebhookEvent.event_id.like("action_list_posts%"),
+                                WebhookEvent.event_type.like("action.conversation%"),
+                                WebhookEvent.event_type.in_(
+                                    ("messaging", "message", "message_echoes", "echo", "messages")
+                                ),
                             )
                         )
                         .order_by(WebhookEvent.id.asc())
@@ -2119,7 +2132,13 @@ def rehydrate_official_cmd(
                 .all()
             )
             for wh in wh_rows:
-                if isinstance(wh.payload, dict):
+                if not isinstance(wh.payload, dict):
+                    continue
+                is_list_posts = (
+                    wh.event_type == "action.list_posts"
+                    or str(wh.payload.get("action", "")) == "list_posts"
+                )
+                if is_list_posts:
                     res = await ingest_official_posts_event(s, wh.payload)
                     if res is not None:
                         replayed += 1
@@ -2135,6 +2154,13 @@ def rehydrate_official_cmd(
                                 **_summarize_webhook_payload(wh.payload),
                             }
                         )
+                else:
+                    fwd_res = await ingest_forwarded_dm_events(s, wh.payload)
+                    if fwd_res is not None:
+                        forwarded_replayed += 1
+                        ingest_archived += int(fwd_res.get("forwarded") or 0)
+                        if eff_id <= 0:
+                            eff_id = int(fwd_res["page_id"])
             if eff_id <= 0:
                 pg = (
                     (
@@ -2209,7 +2235,7 @@ def rehydrate_official_cmd(
                 ).scalar_one()
             )
         diagnosis_fa: str | None = None
-        if replayed == 0 and raw_cnt <= 1:
+        if replayed == 0 and forwarded_replayed == 0 and raw_cnt <= 1:
             if (
                 isinstance(data_api_fallback, dict)
                 and data_api_fallback.get("is_private") is False
@@ -2217,8 +2243,9 @@ def rehydrate_official_cmd(
             ):
                 diagnosis_fa = (
                     f"صفحه‌ی @{target_username or 'موردنظر'} در اینستاگرام ۰ پست منتشرشده دارد "
-                    "(media_count=0)؛ هم وب‌هوک رسمی action.list_posts و هم Data API سالم پاسخ داده‌اند. "
-                    "برای آزمون استخراج چندوجهی روی یک فروشگاه دارای پست می‌توانید `peyja build <username> --max-media 6` اجرا کنید."
+                    "(media_count=0) و هنوز فوروارد دایرکتی در وب‌هوک‌های ذخیره‌شده نبود؛ "
+                    "با `peyja sync-official` هم مکالمات (conversations) و هم پست‌ها درخواست می‌شوند "
+                    "تا هر پست فورواردشده در دایرکت مستقیم به کاتالوگ اضافه شود."
                 )
             elif isinstance(data_api_fallback, dict) and data_api_fallback.get("is_private"):
                 diagnosis_fa = f"صفحه‌ی @{target_username or 'موردنظر'} خصوصی (private) است؛ Data API تنها پست‌های عمومی را می‌خواند."
@@ -2226,6 +2253,7 @@ def rehydrate_official_cmd(
         return {
             "ok": True,
             "replayed_webhooks": replayed,
+            "replayed_forwarded_webhooks": forwarded_replayed,
             "skipped_webhooks": skipped_webhooks,
             "data_api_fallback": data_api_fallback,
             "diagnosis_fa": diagnosis_fa,

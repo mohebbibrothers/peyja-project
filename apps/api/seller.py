@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import html
 import uuid
 from pathlib import Path
 from typing import Any, Literal
@@ -55,6 +54,8 @@ from peyja.runtime.verifier import (
     check_and_enforce_false_promise_guard,
     replay_audit_action,
 )
+from peyja.ui.dashboard import render_dashboard_html
+from peyja.ui.trust import render_trust_passport_html
 
 router = APIRouter(tags=["seller"])
 
@@ -89,6 +90,7 @@ class DeclaredIngestReq(BaseModel):
     audio_path: str | None = None
     default_on_hand: int | None = Field(default=None, ge=0, le=100_000)
     auto_confirm: bool = False
+    use_llm: bool = True
     reviewer: str = "seller_declared"
 
 
@@ -441,28 +443,80 @@ async def post_optimize_captions(req: PageActionReq) -> dict[str, Any]:
 
 @router.post("/api/seller/catalog/sync-pending")
 async def post_sync_pending_catalog(req: PageActionReq) -> dict[str, Any]:
-    """اجرای فوری استخراج کاتالوگ (بایگانی مدیا + Qwen-VL + قوانین) روی پست‌های خام فروشگاه."""
+    """اجرای فوری استخراج کاتالوگ (وب‌هوک‌های فوروارد دایرکت + بایگانی مدیا + Qwen-VL + قوانین)."""
+    from sqlalchemy import or_
+
     from peyja.ingest.media import MediaArchiver, media_urls_from_raw, video_urls_from_raw
-    from peyja.models import MediaFile, RawItem
+    from peyja.loop.dispatcher import ingest_forwarded_dm_events, ingest_official_posts_event
+    from peyja.models import MediaFile, RawItem, WebhookEvent
 
     await ensure_schema()
-    ai_prov: Any = get_ai_provider()
-    if isinstance(ai_prov, OpenAICompatProvider):
-        h = await ai_prov.health()
-        if not h.get("ok"):
-            await ai_prov.aclose()
-            ai_prov = None
+    ai_prov: Any = None
+    cand = get_ai_provider()
+    if isinstance(cand, OpenAICompatProvider):
+        if cand._base_url:
+            h = await cand.health()
+            if h.get("ok"):
+                ai_prov = cand
+            else:
+                await cand.aclose()
+        else:
+            await cand.aclose()
+    else:
+        ai_prov = cand
+
     factory = get_session_factory()
     archived_files = 0
+    replayed_forwards = 0
     try:
         async with factory() as session:
+            pg = (
+                await session.execute(select(Page).where(Page.id == req.page_id))
+            ).scalar_one_or_none()
+            # بازپخش وب‌هوک‌های فوروارد دایرکت و پست‌های ذخیره‌شده‌ی همین صفحه (حتی اگر media_count=0 باشد)
+            wh_stmt = select(WebhookEvent).where(
+                or_(
+                    WebhookEvent.event_type == "action.list_posts",
+                    WebhookEvent.event_type.like("action.conversation%"),
+                    WebhookEvent.event_type.in_(
+                        ("messaging", "message", "message_echoes", "echo", "messages")
+                    ),
+                )
+            )
+            if pg is not None and pg.account_id:
+                wh_stmt = wh_stmt.where(
+                    or_(
+                        WebhookEvent.account_id == pg.account_id,
+                        WebhookEvent.account_id.is_(None),
+                    )
+                )
+            for wh in (
+                (await session.execute(wh_stmt.order_by(WebhookEvent.id.asc()))).scalars().all()
+            ):
+                if not isinstance(wh.payload, dict):
+                    continue
+                if (
+                    wh.event_type == "action.list_posts"
+                    or str(wh.payload.get("action", "")) == "list_posts"
+                ):
+                    await ingest_official_posts_event(session, wh.payload)
+                else:
+                    fwd_res = await ingest_forwarded_dm_events(
+                        session, wh.payload, page_id=req.page_id
+                    )
+                    if fwd_res is not None:
+                        replayed_forwards += int(fwd_res.get("forwarded") or 0)
+
             raws = (
                 (
                     await session.execute(
                         select(RawItem)
-                        .where(RawItem.page_id == req.page_id, RawItem.kind == "media")
+                        .where(
+                            RawItem.page_id == req.page_id,
+                            RawItem.kind.in_(("media", "dm_forward")),
+                        )
                         .order_by(RawItem.id.desc())
-                        .limit(25)
+                        .limit(35)
                     )
                 )
                 .scalars()
@@ -491,12 +545,49 @@ async def post_sync_pending_catalog(req: PageActionReq) -> dict[str, Any]:
             "ok": True,
             "page_id": req.page_id,
             "used_vlm": ai_prov is not None,
+            "replayed_forwards": replayed_forwards,
             "archived_files": archived_files,
             **stats,
         }
     finally:
         if ai_prov is not None and hasattr(ai_prov, "aclose"):
             await ai_prov.aclose()
+
+
+@router.post("/api/seller/sync-official-forwards")
+async def post_sync_official_forwards(req: PageActionReq) -> dict[str, Any]:
+    """درخواست همگام‌سازی مکالمات و فورواردهای دایرکت از BoxAPI Official + پردازش وب‌هوک‌های ذخیره‌شده."""
+    from peyja.provider.boxapi_official import BoxApiOfficialProvider, OfficialApiError
+
+    await ensure_schema()
+    settings = get_settings()
+    official_triggered: dict[str, Any] = {
+        "conversations_requested": False,
+        "posts_requested": False,
+    }
+    factory = get_session_factory()
+    async with factory() as session:
+        pg = (
+            await session.execute(select(Page).where(Page.id == req.page_id))
+        ).scalar_one_or_none()
+        acc_id = pg.account_id if pg else None
+    if acc_id and settings.boxapi_api_key:
+        prov = BoxApiOfficialProvider()
+        try:
+            try:
+                official_triggered["conversations"] = await prov.get_conversations(acc_id)
+                official_triggered["conversations_requested"] = True
+            except OfficialApiError as exc:
+                official_triggered["conversations_error"] = str(exc)
+            try:
+                official_triggered["posts"] = await prov.list_posts(acc_id)
+                official_triggered["posts_requested"] = True
+            except OfficialApiError as exc:
+                official_triggered["posts_error"] = str(exc)
+        finally:
+            await prov.aclose()
+    sync_res = await post_sync_pending_catalog(req)
+    return {**sync_res, "official_triggered": official_triggered}
 
 
 @router.get("/trust/{page_id:int}", response_class=HTMLResponse)
@@ -508,35 +599,8 @@ async def public_trust_passport_html(page_id: int) -> HTMLResponse:
         pg = (await session.execute(select(Page).where(Page.id == page_id))).scalar_one_or_none()
         tp = await compute_trust_passport(session, page_id)
         await session.commit()
-    handle = html.escape(str(pg.username if pg else f"page-{page_id}"))
-    badge_txt = html.escape(str(tp.get("badge", "تأییدشده")))
-    score = int(tp.get("seller_score", 0))
-    truth = round(float(tp.get("catalog_truth_rate", 0.0)) * 100, 1)
-    on_time = round(float(tp.get("on_time_rate", 1.0)) * 100, 1)
-    fp_rate = round(float(tp.get("false_promise_rate", 0.0)) * 100, 2)
-    escrow = "فعال ✓" if tp.get("escrow_enabled") else "عادی"
-    return HTMLResponse(
-        f"""<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>پاسپورت اعتماد @{handle}</title>
-<style>body{{font-family:Tahoma,sans-serif;background:#0b1120;color:#e2e8f0;margin:0;padding:2rem;display:grid;place-items:center;min-height:100vh}}
-.card{{max-width:520px;width:100%;background:#111827;border:1px solid #38bdf8;border-radius:1rem;padding:1.5rem}}
-.score{{font-size:2.4rem;font-weight:bold;color:#38bdf8}} .row{{display:flex;justify-content:space-between;padding:.55rem 0;border-bottom:1px solid #1f2937}}
-.pill{{background:#059669;color:#fff;padding:.2rem .65rem;border-radius:999px;font-size:.82rem}}</style>
-</head><body><div class="card">
-<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">🛡️ پاسپورت اعتماد @{handle}</h2><span class="pill">{badge_txt}</span></div>
-<p class="score">{score} <span style="font-size:1rem;color:#94a3b8">/ 100</span></p>
-<div class="row"><span>صحت کاتالوگ (قانون صفر)</span><b>{truth}٪</b></div>
-<div class="row"><span>نرخ ارسال به‌موقع</span><b>{on_time}٪</b></div>
-<div class="row"><span>نرخ قول غلط قیمت/موجودی</span><b>{fp_rate}٪</b></div>
-<div class="row"><span>پرداخت امن (Escrow)</span><b>{escrow}</b></div>
-<div style="margin-top:1rem;display:flex;gap:.5rem"><a style="color:#38bdf8" href="/catalog">مشاهده کاتالوگ زنده</a> · <a style="color:#94a3b8" href="/api/v1/trust/{page_id}">نسخه JSON</a></div>
-</div></body></html>"""
-    )
-
-
-def _fmt_toman(val: Any, fallback: str = "—") -> str:
-    return f"{int(val):,} ت" if val else fallback
+    handle = str(pg.username if pg else f"page-{page_id}")
+    return HTMLResponse(render_trust_passport_html(page_id=page_id, handle=handle, passport=tp))
 
 
 def _render_dashboard_html(
@@ -554,333 +618,20 @@ def _render_dashboard_html(
     booths: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     policy_data: dict[str, Any] | None = None,
 ) -> str:
-    k = briefing["kpis"]
-    pid = int(briefing["page_id"])
-    ks = bool(briefing["kill_switch"])
-    aut = html.escape(str(briefing["autonomy_level"]))
-    bench = benchmark or {
-        "summary": {
-            "overpriced": 0,
-            "underpriced": 0,
-            "competitive": 0,
-            "on_request": 0,
-            "no_price": 0,
-            "stale_offers": 0,
-            "estimated_monthly_leakage_toman": 0,
-        },
-        "items": [],
-    }
-    plan = readiness_plan or {
-        "current_score": k["agent_readiness_score"],
-        "projected_score": k["agent_readiness_score"],
-        "upgrade_actions": [],
-    }
-    pnl = finance_pnl or {
-        "orders_settled_count": 0,
-        "gross_gmv_toman": 0,
-        "aico_gmv_toman": 0,
-        "channel_fees_toman": 0,
-        "gateway_fees_toman": 0,
-        "peyja_fees_toman": 0,
-        "escrow_held_toman": 0,
-        "net_available_payout_toman": 0,
-    }
-    pol_d = policy_data or {
-        "shipping_tehran_toman": 65000,
-        "shipping_other_toman": 85000,
-        "free_shipping_threshold_toman": 1500000,
-        "return_window_days": 7,
-        "max_discount_pct": 5.0,
-        "escrow_enabled": True,
-    }
-
-    page_opts = (
-        "".join(
-            f'<option value="{int(pg["id"])}" {"selected" if int(pg["id"]) == pid else ""}>'
-            f"@{html.escape(str(pg.get('username') or ('page-' + str(pg['id']))))}</option>"
-            for pg in pages_list
-        )
-        or f'<option value="{pid}">فروشگاه #{pid}</option>'
+    return render_dashboard_html(
+        briefing=briefing,
+        recovery=recovery,
+        orders=orders,
+        gaps=gaps,
+        lstats=lstats,
+        pages_list=pages_list,
+        catalog_items=catalog_items,
+        benchmark=benchmark,
+        readiness_plan=readiness_plan,
+        finance_pnl=finance_pnl,
+        booths=booths,
+        policy_data=policy_data,
     )
-
-    decs = (
-        "".join(
-            f'<div class="dec"><div><b>{html.escape(d["title"])}</b>'
-            f'<div class="muted">{html.escape(str(d.get("impact") or ""))}</div></div>'
-            f'<a class="btn" href="{html.escape(d["action_endpoint"])}">{html.escape(d["action_label"])}</a></div>'
-            for d in briefing.get("decisions", [])
-        )
-        or '<p class="muted">همه تصمیم‌های کلیدی امروز رسیدگی شده‌اند.</p>'
-    )
-    gap_rows = (
-        "".join(
-            f'<div class="row"><span>{html.escape(g["question_fa"])} '
-            f'<small class="pill">{g["blocking_conversations"]} مکالمه منتظر</small></span>'
-            f'<input id="ka-{g["id"]}" placeholder="پاسخ قطعی فروشنده...">'
-            f'<button onclick="ansGap({g["id"]})">ذخیره و آموزش دائمی</button></div>'
-            for g in gaps[:5]
-        )
-        or '<p class="muted">صف «یک‌بار بپرس، همیشه بدان» خالی است.</p>'
-    )
-    plan_rows = (
-        "".join(
-            f'<div class="row"><span><b>+{a["gain_points"]} امتیاز</b> · {html.escape(a["title"])}</span>'
-            f'<small class="pill">{html.escape(a["effort"])}</small></div>'
-            for a in plan.get("upgrade_actions", [])[:4]
-        )
-        or '<p class="muted">فروشگاه در سقف آمادگی ایجنتی است.</p>'
-    )
-    cat_rows = (
-        "".join(
-            f'<div class="row" id="crow-{int(it["id"])}">'
-            f'<div style="min-width:190px;flex:1"><b>{html.escape(str(it["title_fa"]))}</b> '
-            f'<span class="pill">{"تأیید ✓" if it["verified"] else "در صف بررسی"}</span>'
-            f'<div class="muted">{html.escape(str(it.get("brand") or "—"))} · {html.escape(str(it.get("category") or "—"))}</div></div>'
-            f'<input type="number" id="cp-{int(it["id"])}" style="max-width:120px" placeholder="قیمت تومان" value="{int(it["price_toman"]) if it.get("price_toman") else ""}">'
-            f'<input type="number" id="cs-{int(it["id"])}" style="max-width:80px" placeholder="موجودی" value="{int(it["on_hand"]) if it.get("on_hand") is not None else ""}">'
-            f'<button class="ok" onclick="saveSku({int(it["id"])},\'confirm\')">✓ تأیید</button>'
-            f'<button class="danger" onclick="saveSku({int(it["id"])},\'reject\')">✗</button>'
-            f"</div>"
-            for it in catalog_items[:12]
-        )
-        or '<p class="muted">محصولی برای بررسی در این فروشگاه ثبت نشده است.</p>'
-    )
-    bench_rows = (
-        "".join(
-            f"<tr><td>{html.escape(str(b['title_fa'])[:42])}</td>"
-            f"<td>{_fmt_toman(b.get('seller_price_toman'), 'قیمت دایرکت/نامشخص')}</td>"
-            f"<td>{_fmt_toman(b.get('market_median_toman'), '—')}</td>"
-            f'<td><span class="pill">{html.escape(str(b["position"]))}</span></td>'
-            f'<td class="muted">{html.escape(str(b["advice"]))}</td></tr>'
-            for b in bench.get("items", [])[:12]
-        )
-        or '<tr><td colspan="5" class="muted">هنوز داده‌ای برای رادار قیمت ثبت نشده است.</td></tr>'
-    )
-    lead_rows = (
-        "".join(
-            f'<div class="row"><div><b>{html.escape(str(ld["product_hint"]))}</b> · '
-            f'<small class="pill">{html.escape(str(ld["window_state"]))}</small>'
-            f'<div class="muted">{html.escape(str(ld["last_message"]))}</div></div>'
-            f'<span class="pill">{int(ld["estimated_value_toman"]):,} ت</span></div>'
-            for ld in recovery.get("leads", [])[:6]
-        )
-        or '<p class="muted">مشتری قیمت‌گرفتهِ بی‌پاسخ در ۲۴ ساعت اخیر ثبت نشده است.</p>'
-    )
-    ord_rows = (
-        "".join(
-            f"<tr><td>{html.escape(o['order_no'])}</td><td>{html.escape(o['channel'])}</td>"
-            f'<td>{int(o["total_toman"]):,} ت</td><td><span class="pill">{html.escape(o["status"])}</span></td></tr>'
-            for o in orders[:8]
-        )
-        or '<tr><td colspan="4" class="muted">هنوز سفارشی ثبت نشده است.</td></tr>'
-    )
-    booth_rows = (
-        "".join(
-            f'<div class="row"><span><b>{html.escape(str(b["platform"]))}</b> · @{html.escape(str(b["booth_handle"]))}</span>'
-            f'<span class="pill">{html.escape(str(b["status"]))} ({int(b["synced_skus"])} SKU)</span></div>'
-            for b in booths
-        )
-        or '<p class="muted">هنوز غرفه‌ای در باسلام/ترب ساخته نشده است.</p>'
-    )
-
-    sm = bench["summary"]
-    return f"""<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>کنسول سیستم‌عامل فروش پیجا</title>
-<style>
-body{{font-family:Tahoma,sans-serif;background:#0b1120;color:#e2e8f0;margin:0;padding:1.2rem}}
-.wrap{{max-width:1240px;margin:0 auto;display:grid;gap:1rem}}
-.top{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.8rem;background:#111827;border:1px solid #1f2937;padding:1rem 1.2rem;border-radius:1rem}}
-.tabs{{display:flex;flex-wrap:wrap;gap:.5rem}}
-.tab{{background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:.55rem;padding:.45rem .85rem;cursor:pointer;font-size:.82rem}}
-.tab.active{{background:#0284c7;color:#fff;border-color:#0284c7}}
-.panel{{display:none;gap:1rem}} .panel.active{{display:grid}}
-.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.8rem}}
-.kpi{{background:#111827;border:1px solid #1f2937;border-radius:.9rem;padding:.9rem}}
-.kpi .val{{font-size:1.3rem;font-weight:bold;color:#38bdf8;margin-top:.3rem}}
-.cols{{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem}}
-.card{{background:#111827;border:1px solid #1f2937;border-radius:.9rem;padding:1rem}}
-.dec,.row{{display:flex;justify-content:space-between;align-items:center;gap:.6rem;padding:.55rem 0;border-bottom:1px solid #1f2937;flex-wrap:wrap}}
-.pill{{background:#1e293b;border:1px solid #334155;padding:.15rem .5rem;border-radius:999px;font-size:.75rem}}
-.btn,button,select{{background:#0284c7;color:#fff;border:none;border-radius:.45rem;padding:.42rem .78rem;cursor:pointer;text-decoration:none;font-size:.82rem;font-family:inherit}}
-.danger{{background:#dc2626}} .ok{{background:#059669}} .sec{{background:#334155}}
-input,textarea{{background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:.4rem;padding:.38rem .58rem;flex:1;font-family:inherit}}
-textarea{{width:100%;min-height:80px;box-sizing:border-box}}
-table{{width:100%;border-collapse:collapse;font-size:.84rem}} th,td{{text-align:right;padding:.45rem;border-bottom:1px solid #1f2937}}
-.muted{{color:#94a3b8;font-size:.84rem}}
-.outbox{{background:#0f172a;border:1px solid #334155;border-radius:.6rem;padding:.75rem;white-space:pre-wrap;font-size:.84rem;min-height:48px}}
-</style></head><body><div class="wrap">
-<div class="top">
-  <div><h2 style="margin:0">⚡ کنسول سیستم‌عامل فروش پیجا (Seller OS)</h2>
-  <div class="muted">AICO + نردبان A0–A4 + رادار قیمت بازار + دستیار مدیر + UCP/MCP/A2A</div></div>
-  <div style="display:flex;gap:.55rem;align-items:center;flex-wrap:wrap">
-    <select id="pgSel" onchange="switchPage(this.value)">{page_opts}</select>
-    <span>خودمختاری:</span>
-    <select id="aut" onchange="setAut(this.value)">
-      {"".join(f'<option value="{lvl}" {"selected" if lvl == aut else ""}>{lvl}</option>' for lvl in ("A0", "A1", "A2", "A3", "A4"))}
-    </select>
-    <button id="ksbtn" class="{"danger" if not ks else "ok"}" onclick="toggleKS({str(not ks).lower()})">
-      {"⛔ فعال‌سازی Kill-Switch" if not ks else "✅ رفع توقف اضطراری"}
-    </button>
-    <a class="btn" href="/catalog">ویترین کاتالوگ</a>
-    <a class="btn sec" href="/trust/{pid}">🛡️ پاسپورت اعتماد</a>
-    <a class="btn sec" href="/marketplace">بازارچه</a>
-  </div>
-</div>
-
-<div class="kpis">
-  <div class="kpi"><div>سفارش‌های ایجنتی (AICO)</div><div class="val">{k["aico_count"]}</div></div>
-  <div class="kpi"><div>امتیاز آمادگی ایجنتی</div><div class="val">{k["agent_readiness_score"]} / 100 (هدف {plan["projected_score"]})</div></div>
-  <div class="kpi"><div>پاسپورت اعتماد</div><div class="val">{k["trust_score"]} / 100</div></div>
-  <div class="kpi"><div>درآمد قابل‌بازیابی (۲۴س)</div><div class="val">{k["revenue_recovered_toman"]:,} ت</div></div>
-  <div class="kpi"><div>نشت ماهانهٔ بی‌قیمتی</div><div class="val">{sm["estimated_monthly_leakage_toman"]:,} ت</div></div>
-  <div class="kpi"><div>نرخ قول غلط / خودیادگیری</div><div class="val">{round(k["false_promise_rate"] * 100, 2)}٪ · {lstats["experience_total"]}</div></div>
-</div>
-
-<div class="tabs">
-  <button class="tab active" onclick="showTab('t-home',this)">🎯 بریف و آمادگی</button>
-  <button class="tab" onclick="showTab('t-copilot',this)">🤖 دستیار هوشمند مدیر</button>
-  <button class="tab" onclick="showTab('t-catalog',this)">📦 کاتالوگ ۱۰ثانیه‌ای + ورود اعلامی</button>
-  <button class="tab" onclick="showTab('t-market',this)">📊 رادار قیمت و بازیابی فروش</button>
-  <button class="tab" onclick="showTab('t-ops',this)">⚙️ سیاست‌ها، کانال، مالی و Qwen</button>
-</div>
-
-<div id="t-home" class="panel active">
-  <div class="cols">
-    <div class="card"><h3>🎯 ۳ تصمیم امروز مدیر</h3>{decs}</div>
-    <div class="card"><h3>🧠 یک‌بار بپرس، همیشه بدان</h3>{gap_rows}</div>
-  </div>
-  <div class="cols">
-    <div class="card"><h3>🚀 نقشه ارتقای امتیاز آمادگی ({plan["current_score"]} ← {plan["projected_score"]})</h3>{plan_rows}</div>
-    <div class="card"><h3>📦 آخرین سفارش‌ها (ماشین حالت)</h3>
-      <table><thead><tr><th>شماره</th><th>کانال</th><th>جمع</th><th>وضعیت</th></tr></thead><tbody>{ord_rows}</tbody></table>
-    </div>
-  </div>
-</div>
-
-<div id="t-copilot" class="panel">
-  <div class="card">
-    <h3>🤖 دستیار مکالمه‌ای مدیرفروشگاه (Business OS Copilot)</h3>
-    <p class="muted">تمام اعداد مستقیماً از دیتابیس خوانده می‌شوند؛ از مدل فقط برای تحلیل فارسی استفاده می‌شود.</p>
-    <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:.6rem">
-      <button class="sec" onclick="askCop('وضعیت امروز فروشگاهم چطوره؟')">وضعیت امروز؟</button>
-      <button class="sec" onclick="askCop('کدوم کالاهام گرون‌تر از بازاره؟')">رادار قیمت رقبا</button>
-      <button class="sec" onclick="askCop('فروش از دست رفته و پیگیری ۲۴ ساعته چقدره؟')">فروش از دست رفته</button>
-      <button class="sec" onclick="askCop('طراحی کمپین تخفیف و پکیج هوشمند')">کمپین و تخفیف</button>
-      <button class="sec" onclick="askCop('بهینه‌سازی کپشن کالاهای قیمت دایرکت')">بهینه‌سازی کپشن</button>
-      <button class="sec" onclick="askCop('گزارش سود و تسویه مالی رو بده')">گزارش مالی M7</button>
-      <button class="sec" onclick="askCop('چطور امتیاز آمادگی ایجنتی رو بالا ببرم؟')">ارتقای امتیاز</button>
-    </div>
-    <div style="display:flex;gap:.5rem;margin-bottom:.7rem">
-      <input id="cop-q" placeholder="مثلاً: وضعیت امروز یا «سرم نیاسینامید اوردینری ۵۸۰ هزار تومان ثبت کن»...">
-      <label style="display:flex;align-items:center;gap:.3rem;font-size:.8rem"><input type="checkbox" id="cop-llm"> Qwen</label>
-      <button onclick="askCop()">ارسال به دستیار</button>
-    </div>
-    <div id="cop-out" class="outbox">پاسخ دستیار اینجا نمایش داده می‌شود...</div>
-  </div>
-</div>
-
-<div id="t-catalog" class="panel">
-  <div class="cols">
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap">
-        <h3 style="margin:0">⚡ صف تأیید ۱۰ثانیه‌ای کاتالوگ (M1)</h3>
-        <button class="ok" onclick="syncPending()">🤖 استخراج خودکار از پست‌ها (Qwen-VL)</button>
-      </div>
-      <div id="sync-out" class="muted" style="margin:.4rem 0"></div>
-      {cat_rows}
-    </div>
-    <div class="card"><h3>🎙️ ورود سریع صوتی و تصویری (Path B — ۲ دقیقه بدون نیاز به اینستاگرام)</h3>
-      <p class="muted">متن یا لیست کالا را بنویسید، یا فایل صوتی (ویس) و عکس قفسه/محصول را انتخاب کنید تا با ASR و Qwen-VL ثبت شود:</p>
-      <textarea id="dec-txt" placeholder="تینت لب کاتینکا قیمت ۳۲۰ هزار تومان&#10;ضدآفتاب سنتلا قیمت ۷۸۰ هزار تومان"></textarea>
-      <div style="display:flex;gap:.5rem;margin-top:.5rem;flex-wrap:wrap;align-items:center">
-        <input id="dec-stock" type="number" placeholder="موجودی اولیه (مثلاً ۵)" style="max-width:140px">
-        <label style="font-size:.78rem">🖼️ عکس: <input id="dec-img" type="file" accept="image/*" style="max-width:180px;font-size:.75rem"></label>
-        <label style="font-size:.78rem">🎙️ ویس: <input id="dec-audio" type="file" accept="audio/*" style="max-width:180px;font-size:.75rem"></label>
-        <label style="display:flex;align-items:center;gap:.3rem;font-size:.78rem"><input id="dec-confirm" type="checkbox" checked> انتشار فوری در /catalog</label>
-        <button class="ok" onclick="submitDeclared()">ثبت فوری در کاتالوگ</button>
-      </div>
-      <div id="dec-out" class="muted" style="margin-top:.5rem"></div>
-    </div>
-  </div>
-</div>
-
-<div id="t-market" class="panel">
-  <div class="card">
-    <h3>📊 رادار قیمت بازار (رقابتی: {sm["competitive"]} · گران: {sm["overpriced"]} · ارزان: {sm["underpriced"]} · قیمت دایرکت: {sm["on_request"]})</h3>
-    <table><thead><tr><th>محصول</th><th>قیمت شما</th><th>میانه بازار</th><th>وضعیت</th><th>پیشنهاد</th></tr></thead><tbody>{bench_rows}</tbody></table>
-  </div>
-  <div class="card">
-    <h3>💬 بازیابی فروش ازدست‌رفته (۲۴ساعته: {recovery["within_24h_count"]} · منقضی: {recovery["expired_window_count"]})</h3>
-    {lead_rows}
-    <div style="display:flex;gap:.5rem;margin-top:.7rem">
-      <button onclick="runRecovery(true)">پیش‌نمایش امن پیگیری‌ها (dry-run)</button>
-      <button class="ok" onclick="runRecovery(false)">ارسال واقعی درون پنجره ۲۴ساعته</button>
-    </div>
-    <div id="rec-out" class="outbox" style="margin-top:.6rem"></div>
-  </div>
-  <div class="card">
-    <h3>🚀 استودیو رشد: کمپین‌ساز هوشمند + بهینه‌ساز کپشن «قیمت دایرکت»</h3>
-    <p class="muted">کمپین‌ها دقیقاً درون سقف تخفیف فروشگاه طراحی می‌شوند و کپشن‌ها با قیمت قطعی هم‌رده بازار بازنویسی می‌شوند.</p>
-    <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:.6rem">
-      <button onclick="suggestCampaigns()">🎯 طراحی کمپین و باندل هوشمند</button>
-      <button class="ok" onclick="optimizeCaptions()">✍️ بازنویسی کپشن «قیمت دایرکت»</button>
-    </div>
-    <div id="growth-out" class="outbox">برای دریافت پیشنهاد کمپین یا کپشن جدید کلیک کنید...</div>
-  </div>
-</div>
-
-<div id="t-ops" class="panel">
-  <div class="cols">
-    <div class="card"><h3>🛡️ سیاست‌گذاری کد-محور (Policy-as-Code)</h3>
-      <div class="row"><span>ارسال تهران (تومان)</span><input id="pol-teh" type="number" value="{int(pol_d["shipping_tehran_toman"])}"></div>
-      <div class="row"><span>ارسال شهرستان (تومان)</span><input id="pol-oth" type="number" value="{int(pol_d["shipping_other_toman"])}"></div>
-      <div class="row"><span>ارسال رایگان بالای (تومان)</span><input id="pol-free" type="number" value="{int(pol_d.get("free_shipping_threshold_toman") or 0)}"></div>
-      <div class="row"><span>مهلت مرجوعی (روز)</span><input id="pol-ret" type="number" value="{int(pol_d["return_window_days"])}"></div>
-      <div class="row"><span>سقف تخفیف ایجنت (٪)</span><input id="pol-disc" type="number" step="0.5" value="{float(pol_d["max_discount_pct"])}"></div>
-      <button style="margin-top:.6rem" onclick="savePolicy()">ذخیره سیاست‌ها</button>
-    </div>
-    <div class="card"><h3>🏪 غرفه‌های چندکاناله (M5) + مالی (M7)</h3>
-      <p>فروش کل: <b>{pnl["gross_gmv_toman"]:,} ت</b> · کارمزد کانال/درگاه: <b>{pnl["channel_fees_toman"] + pnl["gateway_fees_toman"]:,} ت</b> · خالص قابل تسویه: <b>{pnl["net_available_payout_toman"]:,} ت</b></p>
-      {booth_rows}
-      <div style="display:flex;gap:.5rem;margin-top:.6rem">
-        <select id="b-plat"><option value="basalam">باسلام</option><option value="torob">ترب</option><option value="emalls">ایمالز</option></select>
-        <input id="b-handle" placeholder="شناسه غرفه...">
-        <button onclick="addBooth()">ساخت غرفه</button>
-      </div>
-      <div style="margin-top:.6rem"><a class="btn sec" href="/api/seller/export?page_id={pid}">⬇️ خروجی کامل JSON (بدون قفل‌شدگی)</a></div>
-    </div>
-  </div>
-  <div class="card">
-    <h3>🧠 پروب زنده Qwen از همین هاست cPanel</h3>
-    <p class="muted">بررسی می‌کند آیا همین سرور وب به مدل Qwen (`QWEN_BASE_URL`) دسترسی دارد یا خیر.</p>
-    <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:.6rem">
-      <button onclick="probeLlm(false,false)">بررسی /models (سریع)</button>
-      <button onclick="probeLlm(true,false)">تست متنی JSON</button>
-      <button class="ok" onclick="probeLlm(true,true)">🖼️ تست کامل متن + تصویر (Qwen-VL-30B)</button>
-    </div>
-    <div id="llm-out" class="outbox">برای تست دکمه بالا را بزنید. اندپوینت‌های ماشین: /mcp · /.well-known/ucp · /a2a · /llms.txt · /feeds/products.xml</div>
-  </div>
-</div>
-</div>
-<script>
-const PID={pid};
-function switchPage(v){{location.href='/dashboard?page_id='+encodeURIComponent(v);}}
-function showTab(id,btn){{document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));document.getElementById(id).classList.add('active');if(btn)btn.classList.add('active');}}
-async function setAut(v){{await fetch('/api/seller/policy',{{method:'PUT',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,autonomy_level:v}})}});location.reload();}}
-async function toggleKS(en){{await fetch('/api/seller/kill-switch',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,enabled:en}})}});location.reload();}}
-async function ansGap(id){{const txt=document.getElementById('ka-'+id).value.trim();if(!txt)return;await fetch('/api/seller/knowledge/'+id+'/answer',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{answer_text:txt}})}});location.reload();}}
-async function askCop(preset){{const el=document.getElementById('cop-q');if(preset)el.value=preset;const msg=el.value.trim();if(!msg)return;const useLlm=document.getElementById('cop-llm').checked;document.getElementById('cop-out').textContent='در حال تحلیل...';const r=await fetch('/api/seller/copilot',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,message:msg,use_llm:useLlm}})}});const d=await r.json();document.getElementById('cop-out').textContent=d.reply_fa||JSON.stringify(d);}}
-async function saveSku(id,act){{const pv=document.getElementById('cp-'+id).value;const sv=document.getElementById('cs-'+id).value;await fetch('/api/seller/catalog/bulk-verify',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,decisions:[{{product_id:id,action:act,price_toman:pv?parseInt(pv,10):null,on_hand:sv!==''?parseInt(sv,10):null}}]}})}});location.reload();}}
-async function syncPending(){{document.getElementById('sync-out').textContent='در حال استخراج از پست‌های خام با Qwen-VL...';const r=await fetch('/api/seller/catalog/sync-pending',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID}})}});const d=await r.json();document.getElementById('sync-out').textContent='پردازش شد: '+(d.processed||0)+' پست | محصول جدید: '+(d.products||0)+' (VLM='+d.used_vlm+')';if((d.products||0)>0)location.reload();}}
-async function submitDeclared(){{const txt=document.getElementById('dec-txt').value.trim();const f=document.getElementById('dec-img').files[0];const af=document.getElementById('dec-audio').files[0];if(!txt&&!f&&!af)return;const st=document.getElementById('dec-stock').value;const stock=st!==''?parseInt(st,10):null;const autoConfirm=document.getElementById('dec-confirm').checked;const readB64=file=>new Promise((res,rej)=>{{const rd=new FileReader();rd.onload=()=>res(String(rd.result||''));rd.onerror=rej;rd.readAsDataURL(file);}});if(f||af){{document.getElementById('dec-out').textContent='در حال استخراج صوتی/تصویری (ASR + Qwen-VL)...';const payload={{page_id:PID,transcript_text:txt||null,default_on_hand:stock,auto_confirm:autoConfirm,use_llm:true}};if(f){{payload.image_base64=await readB64(f);payload.image_ext=(f.name.split('.').pop()||'jpg').toLowerCase();}}if(af){{payload.audio_base64=await readB64(af);payload.audio_ext=(af.name.split('.').pop()||'ogg').toLowerCase();}}const r=await fetch('/api/seller/ingest-voice',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(payload)}});const d=await r.json();document.getElementById('dec-out').innerHTML='ثبت شد: '+d.created+' جدید، '+d.merged+' به‌روزرسانی — <a style="color:#38bdf8" href="/catalog?page_id='+PID+'">مشاهده در /catalog ↗</a>';return;}}const r=await fetch('/api/seller/ingest-declared',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,items_text:txt,default_on_hand:stock,auto_confirm:autoConfirm}})}});const d=await r.json();document.getElementById('dec-out').innerHTML='ثبت شد: '+d.created+' جدید، '+d.merged+' به‌روزرسانی — <a style="color:#38bdf8" href="/catalog?page_id='+PID+'">مشاهده در /catalog ↗</a>';}}
-async function runRecovery(dry){{const r=await fetch('/api/seller/recovery/dispatch',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,dry_run:dry}})}});const d=await r.json();document.getElementById('rec-out').textContent=JSON.stringify(d,null,2);}}
-async function suggestCampaigns(){{document.getElementById('growth-out').textContent='در حال طراحی کمپین...';const r=await fetch('/api/seller/campaigns/suggest',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID}})}});const d=await r.json();document.getElementById('growth-out').textContent=(d.campaigns||[]).map(c=>c.title+'\\n'+c.story_copy_fa).join('\\n\\n')||'کالای قیمت‌دار کافی برای کمپین ثبت نشده است.';}}
-async function optimizeCaptions(){{document.getElementById('growth-out').textContent='در حال بازنویسی کپشن‌ها...';const r=await fetch('/api/seller/captions/optimize',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,use_llm:true}})}});const d=await r.json();document.getElementById('growth-out').textContent=(d.items||[]).map(it=>it.title_fa+'\\n'+it.optimized_caption_fa).join('\\n\\n')||'همه محصولات قیمت صریح دارند.';}}
-async function savePolicy(){{await fetch('/api/seller/policy',{{method:'PUT',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,shipping_tehran_toman:parseInt(document.getElementById('pol-teh').value||'0',10),shipping_other_toman:parseInt(document.getElementById('pol-oth').value||'0',10),free_shipping_threshold_toman:parseInt(document.getElementById('pol-free').value||'0',10),return_window_days:parseInt(document.getElementById('pol-ret').value||'7',10),max_discount_pct:parseFloat(document.getElementById('pol-disc').value||'0')}})}});location.reload();}}
-async function addBooth(){{const h=document.getElementById('b-handle').value.trim();if(!h)return;await fetch('/api/syndication/booths',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{page_id:PID,platform:document.getElementById('b-plat').value,booth_handle:h}})}});location.reload();}}
-async function probeLlm(chat,vis){{document.getElementById('llm-out').textContent='در حال بررسی از هاست...';const r=await fetch('/api/system/llm-probe?reload_env=1&chat_test='+(chat?'1':'0')+'&vision_test='+(vis?'1':'0'));const d=await r.json();document.getElementById('llm-out').textContent=JSON.stringify(d,null,2);}}
-</script></body></html>"""
 
 
 _VOICE_AUDIO_EXTS = {"wav", "mp3", "ogg", "m4a", "webm"}
@@ -903,23 +654,45 @@ def _decode_b64_upload(
     return data, clean_ext
 
 
+async def _optional_healthy_ai(use_llm: bool) -> Any:
+    if not use_llm:
+        return None
+    cand = get_ai_provider()
+    if isinstance(cand, OpenAICompatProvider):
+        if not cand._base_url:
+            await cand.aclose()
+            return None
+        h = await cand.health()
+        if h.get("ok"):
+            return cand
+        await cand.aclose()
+        return None
+    return cand
+
+
 @router.post("/api/seller/ingest-declared")
 async def post_ingest_declared(req: DeclaredIngestReq) -> dict[str, Any]:
     """مسیر B (اعلام‌محور + ادمین صوتی): ثبت مستقیم کاتالوگ از متن/ویس فروشنده بدون وابستگی متا."""
     await ensure_schema()
+    ai_prov = await _optional_healthy_ai(req.use_llm)
     factory = get_session_factory()
-    async with factory() as session:
-        res = await ingest_seller_declared(
-            session,
-            req.page_id,
-            items_text=req.items_text,
-            audio_path=Path(req.audio_path) if req.audio_path else None,
-            default_on_hand=req.default_on_hand,
-            auto_confirm=req.auto_confirm,
-            reviewer=req.reviewer,
-        )
-        await session.commit()
-    return {"ok": True, **res}
+    try:
+        async with factory() as session:
+            res = await ingest_seller_declared(
+                session,
+                req.page_id,
+                items_text=req.items_text,
+                audio_path=Path(req.audio_path) if req.audio_path else None,
+                default_on_hand=req.default_on_hand,
+                auto_confirm=req.auto_confirm,
+                reviewer=req.reviewer,
+                ai=ai_prov,
+            )
+            await session.commit()
+        return {"ok": True, "used_vlm": ai_prov is not None, **res}
+    finally:
+        if ai_prov is not None and hasattr(ai_prov, "aclose"):
+            await ai_prov.aclose()
 
 
 @router.post("/api/seller/ingest-voice")
@@ -950,17 +723,7 @@ async def post_ingest_voice(req: VoiceOrPhotoIngestReq) -> dict[str, Any]:
         img_path.write_bytes(idata)
         image_paths.append(img_path)
 
-    ai_prov: Any = None
-    if image_paths and req.use_llm:
-        cand = get_ai_provider()
-        if isinstance(cand, OpenAICompatProvider):
-            h = await cand.health()
-            if h.get("ok"):
-                ai_prov = cand
-            else:
-                await cand.aclose()
-        else:
-            ai_prov = cand
+    ai_prov = await _optional_healthy_ai(req.use_llm)
 
     await ensure_schema()
     factory = get_session_factory()

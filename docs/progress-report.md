@@ -428,6 +428,21 @@ python -m apps.cli.main doctor
 
 ---
 
+## گزارش جلسه — دور ۱۷ (`v0.10.0-sota`: فوروارد دایرکت، Path B گفتاری تمیز و معماری ماژولار UI)
+
+1. **استخراج Path B گفتاری، پاک‌سازی نام، حجم و بسته (`price_parser.py`, `pipeline.py`, `declared.py`, `media.py`):**
+   - پارسر قیمت گفتاری فارسی کامل برای اعداد `۱..۹۹۹` + `و` پیوسته + ترکیب‌های میلیونی (`دویست`، `یک میلیون و دویست`)، پیشوندهای تک‌فروشی (`دونه ای`، `هر عدد`) و پسوند `تومنی`/`تومانی`.
+   - استخراج ساختاریافته `pack_unit`/`pack_count`/`volume_ml` و پاک‌سازی نام محصول (`strip_price_pack_and_volume`، `build_clean_title_fa`) + fallback حجم از کپشن در `process_raw_item` و اتصال اختیاری `AI/Qwen` در مسیر متنی/صوتی Path B (`use_llm`، `_optional_healthy_ai`).
+2. **کانال استخراج «فوروارد دایرکت» اینستاگرام (`dispatcher.py`, `boxapi_data.py`, `webhook.py`, `apps/api/seller.py`, `apps/cli/main.py`):**
+   - کشف ریلز/پست/لینک فورواردشده در وب‌هوک‌های DM و `message_echoes` (`extract_forwarded_dm_items`، `ingest_forwarded_dm_events`)، آبرسانی با `get_media_by_shortcode`/`get_media_by_id`، ذخیره در `RawItem(kind="dm_forward")` و اتصال به کاتالوگ (`source_channel="dm_forward"`، `source_permalink`).
+   - افزودن `POST /api/seller/sync-official-forwards`، بازپخش مکالمات رسمی در `peyja sync-official` / `peyja rehydrate-official` و ثبت شمارنده `dm_forward_count` در دیاگنوستیک صفحات.
+3. **پکیج مستقل و ماژولار UI فارسی RTL (`packages/peyja/ui/*`):**
+   - جداسازی تمام لایه‌های HTML از مسیرهای API به `peyja.ui.{theme,home,storefront,marketplace,dashboard,trust}` با تم `Obsidian & Jade`، سازگار با محیط بدون CDN/فونت بیرونی، مذاکره محتوای `GET /` (HTML در مرورگر و JSON برای کلاینت‌ها)، نشان «فوروارد دایرکت» و مشخصات بسته/حجم در `/catalog`، ضبط صدا و همگام‌سازی فوروارد در `/dashboard` و صفحات `/marketplace` و `/trust/{page_id}`.
+4. **گیت کیفیت و پوشش تست (`tests/test_forwards_pathb_and_ui.py`):**
+   - `ruff check`، `ruff format --check` (`108` فایل)، `mypy` (`76` فایل، `۰` خطا)، پوشش کل **`79.12%`** (بالاتر از کف `75%`) و ثبات `dev (n=97)` (`dead_keys=[]`).
+
+---
+
 ## چه چیزی در هر مرحله با من است؟
 - هر خطای ترمینال را بفرستید ← اصلاح و دستور اصلاحی می‌دهم.
 - هر push جدید کد ← خودم CI را تا سبز شدن پیگیری می‌کنم (قانون ۲).

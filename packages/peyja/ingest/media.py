@@ -157,12 +157,20 @@ def media_urls_from_raw(raw: dict[str, Any]) -> list[str]:
                 u = sub["image_url"]
             if u:
                 urls.append(u)
+    for key in ("media_urls",):
+        extra = item.get(key)
+        if isinstance(extra, list):
+            for u in extra:
+                if isinstance(u, str) and u.startswith("http"):
+                    urls.append(u)
     if not urls:
         u = _best_candidate_url((item.get("image_versions2") or {}).get("candidates") or [])
         if u:
             urls.append(u)
-    if isinstance(item.get("media_url"), str) and item["media_url"].startswith("http"):
-        urls.append(item["media_url"])
+    for k in ("media_url", "image_url", "thumbnail_url"):
+        u = item.get(k)
+        if isinstance(u, str) and u.startswith("http"):
+            urls.append(u)
     for edge in (item.get("edge_sidecar_to_children") or {}).get("edges") or []:
         child = (edge or {}).get("node") or {}
         if isinstance(child.get("display_url"), str) and child["display_url"].startswith("http"):

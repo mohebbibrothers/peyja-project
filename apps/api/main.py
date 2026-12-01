@@ -9,8 +9,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from apps.api.agentic import router as agentic_router
 from apps.api.callback import router as callback_router
@@ -79,18 +81,60 @@ async def health() -> dict[str, str]:
 
 
 @app.get("/")
-async def root() -> dict[str, str]:
-    return {
-        "service": "peyja",
-        "docs": "/docs",
-        "webhook": "/webhooks/boxapi",
-        "catalog": "/catalog",
-        "marketplace": "/marketplace",
-        "dashboard": "/dashboard",
-        "api_catalog": "/api/catalog",
-        "ucp": "/.well-known/ucp",
-        "mcp": "/mcp",
-        "a2a": "/a2a",
-        "agent_card": "/.well-known/agent.json",
-        "llms_txt": "/llms.txt",
-    }
+async def root(request: Request) -> Any:
+    accept = request.headers.get("accept", "")
+    if "text/html" in accept:
+        from sqlalchemy import func, select
+
+        from peyja.catalog_query import get_connected_pages_diagnostics
+        from peyja.db import ensure_schema, get_session_factory
+        from peyja.models import Page, Product, RawItem
+        from peyja.ui.home import render_home_html
+
+        await ensure_schema()
+        factory = get_session_factory()
+        async with factory() as session:
+            pages_diag = await get_connected_pages_diagnostics(session)
+            total_pages = int((await session.execute(select(func.count(Page.id)))).scalar_one())
+            total_prods = int((await session.execute(select(func.count(Product.id)))).scalar_one())
+            conf_prods = int(
+                (
+                    await session.execute(
+                        select(func.count(Product.id)).where(Product.status == "confirmed")
+                    )
+                ).scalar_one()
+            )
+            dm_fwds = int(
+                (
+                    await session.execute(
+                        select(func.count(RawItem.id)).where(RawItem.kind == "dm_forward")
+                    )
+                ).scalar_one()
+            )
+        return HTMLResponse(
+            render_home_html(
+                stats={
+                    "pages": total_pages,
+                    "products": total_prods,
+                    "confirmed_products": conf_prods,
+                    "dm_forwards": dm_fwds,
+                },
+                pages=pages_diag,
+            )
+        )
+    return JSONResponse(
+        {
+            "service": "peyja",
+            "docs": "/docs",
+            "webhook": "/webhooks/boxapi",
+            "catalog": "/catalog",
+            "marketplace": "/marketplace",
+            "dashboard": "/dashboard",
+            "api_catalog": "/api/catalog",
+            "ucp": "/.well-known/ucp",
+            "mcp": "/mcp",
+            "a2a": "/a2a",
+            "agent_card": "/.well-known/agent.json",
+            "llms_txt": "/llms.txt",
+        }
+    )

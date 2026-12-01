@@ -373,7 +373,9 @@ class ExtractionPipeline:
 
     async def run_for_page(self, page_id: int, *, reprocess: bool = False) -> dict[str, Any]:
         result = await self.session.execute(
-            select(RawItem).where(RawItem.page_id == page_id, RawItem.kind == "media")
+            select(RawItem).where(
+                RawItem.page_id == page_id, RawItem.kind.in_(("media", "dm_forward"))
+            )
         )
         raw_items = result.scalars().all()
 
@@ -750,7 +752,8 @@ class ExtractionPipeline:
                     "colors": colors,
                     "shades": shades,
                     "sizes": sizes,
-                    "volume_ml": vlm.volume_ml if vlm else None,
+                    "volume_ml": (vlm.volume_ml if vlm else None)
+                    or extract_pack_specs(caption_text).get("volume_ml"),
                     "spf": vlm.spf if vlm else None,
                     "price": price_toman,
                     "old_price": old_price.value_toman if old_price else None,
@@ -842,6 +845,13 @@ class ExtractionPipeline:
                     await self.session.flush()
                 stats["merged"] += 1
             else:
+                dm_meta: dict[str, Any] = {}
+                if item.kind == "dm_forward" and isinstance(media, dict):
+                    if media.get("permalink"):
+                        dm_meta["source_permalink"] = str(media["permalink"])
+                    if media.get("shortcode"):
+                        dm_meta["source_shortcode"] = str(media["shortcode"])
+                    dm_meta["source_channel"] = "dm_forward"
                 product = Product(
                     page_id=page_id,
                     title_fa=spec["title"],
@@ -855,6 +865,7 @@ class ExtractionPipeline:
                         "sizes": spec["sizes"],
                         "volume_ml": spec["volume_ml"],
                         "spf": spec["spf"],
+                        **dm_meta,
                     },
                     status=status,
                 )
@@ -878,7 +889,11 @@ class ExtractionPipeline:
             await self.session.flush()
             stats["offers"] += 1
 
-            source_type = "vlm" if str(spec["method"]).startswith("vlm") else "caption"
+            source_type = (
+                "dm_forward"
+                if item.kind == "dm_forward"
+                else ("vlm" if str(spec["method"]).startswith("vlm") else "caption")
+            )
             self.session.add(
                 Evidence(
                     offer_id=offer.id,
@@ -1004,7 +1019,15 @@ class ExtractionPipeline:
             if price is not None
             else ("review" if eff_conf >= get_settings().extract_review_floor else "reject")
         )
+        pack_meta = extract_pack_specs(caption_text)
+        clean_title = build_clean_title_fa(
+            pname=final_name,
+            brand=raw_brand,
+            category=cat,
+            source_text=caption_text,
+        )
         return {
+            "title": clean_title,
             "price_toman": price,
             "old_price_toman": (signals.prices.old.value_toman if signals.prices.old else None),
             "category": cat,
@@ -1013,6 +1036,9 @@ class ExtractionPipeline:
             "colors": signals.colors,
             "shades": signals.shades,
             "sizes": signals.sizes,
+            "volume_ml": pack_meta.get("volume_ml"),
+            "pack_unit": pack_meta.get("pack_unit"),
+            "pack_count": pack_meta.get("pack_count"),
             "stock_state": stock_state,
             "confidence": eff_conf,
             "method": method,
@@ -1152,7 +1178,12 @@ class ExtractionPipeline:
         else:
             pool = [caption_text or ""]
         return [
-            {**ExtractionPipeline.extract_signals_fa(span), "span": span[:200]} for span in pool
+            {
+                **ExtractionPipeline.extract_signals_fa(span),
+                **extract_pack_specs(span),
+                "span": span[:200],
+            }
+            for span in pool
         ]
 
     @staticmethod
@@ -2187,11 +2218,124 @@ def _merge_price(
     return None, "none", 0.0
 
 
+_PACK_UNIT_RE = re.compile(
+    r"(?:(?:یه|یک|هر|۱|1)\s*)?(?P<unit>کارتون|کارتن|جین|بسته|پک|جعبه)(?:\s*(?P<count>[۰-۹0-9]+)\s*(?:عددی|تایی))?",
+    re.IGNORECASE,
+)
+_VOL_SPEC_RE = re.compile(
+    r"(?P<val>[۰-۹0-9]+(?:[./][۰-۹0-9]+)?)\s*(?P<u>mil|ml|gr|g|cc|kg|میل|میلی\s*لیتر|میلی|گرم|لیتر)\b",
+    re.IGNORECASE,
+)
+_SPOKEN_STRIP_NUM = (
+    r"(?:یک|یه|دو|سه|چهار|چار|پنج|شش|شیش|هفت|هشت|نه|ده|یازده|دوازده|سیزده|چهارده|پانزده|پونزده|شانزده|شونزده|هفده|هجده|نوزده|"
+    r"بیست|سی|چهل|پنجاه|شصت|هفتاد|هشتاد|نود|صد|یکصد|دویست|سیصد|چهارصد|چارصد|پانصد|پونصد|ششصد|شیشصد|هفتصد|هفصد|هشتصد|نهصد|نیم)"
+)
+
+
+def extract_pack_specs(text: str) -> dict[str, Any]:
+    """استخراج ساخت‌یافته واحد بسته‌بندی («کارتن»، «بسته ۱۲ عددی») و حجم («۲۲۰ میل») بدون آلودگی نام محصول."""
+    fa_to_en = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    norm = (text or "").translate(fa_to_en).replace("\u200c", " ")
+    pack_unit: str | None = None
+    pack_count: int | None = None
+    m_pk = _PACK_UNIT_RE.search(norm)
+    if m_pk:
+        raw_u = m_pk.group("unit")
+        pack_unit = "کارتن" if raw_u in ("کارتون", "کارتن") else raw_u
+        if m_pk.group("count") and m_pk.group("count").isdigit():
+            pack_count = int(m_pk.group("count"))
+    volume_ml: int | None = None
+    m_vol = _VOL_SPEC_RE.search(norm)
+    if m_vol and m_vol.group("u").lower() in ("ml", "mil", "cc", "میل", "میلی", "میلی لیتر"):
+        try:
+            volume_ml = int(float(m_vol.group("val")))
+        except ValueError:
+            volume_ml = None
+    return {
+        "pack_unit": pack_unit,
+        "pack_count": pack_count,
+        "volume_ml": volume_ml,
+    }
+
+
+def strip_price_pack_and_volume(text: str) -> str:
+    """پاک‌سازی عبارات قیمت، حجم/وزن و واحد کارتن/بسته تا نام و عنوان کاتالوگی تمیز بماند."""
+    s = re.sub(r"[\u2066-\u2069\u200e\u200f]", "", text or "").replace("\u200c", " ")
+    # حذف برچسب‌های قیمتی و اعداد همراه با واحد پول (عددی و گفتاری)
+    s = re.sub(
+        rf"(?:قیمتش?|بها|فقط|دونه\s*ای|هر\s*(?:عدد|دونه)|تکی|عمده)\s*[:=\-]?\s*"
+        rf"(?:[۰-۹0-9][\d۰-۹,./\s]*|{_SPOKEN_STRIP_NUM}(?:\s*و?\s*{_SPOKEN_STRIP_NUM})*)"
+        rf"(?:\s*(?:هزار|میلیون|میلیارد))?(?:\s*(?:تومانی|تومنی|تومان|تومن|تومنه|ریال|ت))?",
+        " ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        rf"(?<![\w\u0600-\u06ff])(?:[۰-۹0-9][\d۰-۹,./]*|{_SPOKEN_STRIP_NUM}(?:\s*و?\s*{_SPOKEN_STRIP_NUM})*)"
+        rf"(?:\s*(?:هزار|میلیون|میلیارد))+\s*(?:تومانی|تومنی|تومان|تومن|تومنه|ریال|ت)?",
+        " ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        rf"(?<![\w\u0600-\u06ff])(?:[۰-۹0-9][\d۰-۹,./]*|{_SPOKEN_STRIP_NUM}(?:\s*و?\s*{_SPOKEN_STRIP_NUM})*)"
+        rf"\s*(?:تومانی|تومنی|تومان|تومن|تومنه|ریال|toman|tmn|IRT|IRR)\b",
+        " ",
+        s,
+        flags=re.IGNORECASE,
+    )
+    # حذف عبارات بسته‌بندی و حجم/وزن (این‌ها در فیلدهای pack_unit و sizes/volume_ml ذخیره می‌شوند)
+    s = _PACK_UNIT_RE.sub(" ", s)
+    s = _VOL_SPEC_RE.sub(" ", s)
+    s = re.sub(r"(?:^|\s)(?:موجوده|موجود\s*شد|اومده|رسیده|داریم|میشه|قیمتش?)(?=\s|$)", " ", s)
+    s = " ".join(s.split()).strip(" -–—|/،:")
+    return s
+
+
+def restore_fa_surface(canonical_name: str, source_text: str) -> str:
+    """بازگرداندن املای اصلی فارسی (مثل «ضد آفتاب» به‌جای «ضد افتاب» تاشده)."""
+    if not canonical_name or not source_text:
+        return canonical_name
+    folded_src = _fold_fa(source_text.replace("\u200c", " "))
+    folded_name = _fold_fa(canonical_name.replace("\u200c", " "))
+    idx = folded_src.find(folded_name)
+    if idx < 0:
+        return canonical_name
+    # برای هر واژه، اگر متن اصلی شکل غیرتاشده با «آ» یا «ئ» دارد همان را حفظ کن
+    src_tokens = re.sub(r"[^\w\u0600-\u06ff]+", " ", source_text).split()
+    src_by_fold = {_fold_fa(tok): tok for tok in src_tokens}
+    rebuilt = [src_by_fold.get(_fold_fa(tok), tok) for tok in canonical_name.split()]
+    return " ".join(rebuilt)
+
+
+def build_clean_title_fa(
+    *,
+    pname: str | None,
+    brand: str | None,
+    category: str | None,
+    source_text: str,
+    max_len: int = 80,
+) -> str:
+    """ساخت عنوان تمیز کاتالوگی بدون نشت قیمت، حجم یا «یه کارتون»."""
+    clean_p = restore_fa_surface(pname, source_text) if pname else ""
+    if clean_p:
+        if brand and _fold_fa(brand) not in _fold_fa(clean_p):
+            return f"{clean_p} {brand}".strip()[:max_len]
+        return clean_p.strip()[:max_len]
+    stripped = strip_price_pack_and_volume(source_text.split("\n")[0] if source_text else "")
+    if stripped and len(stripped) >= 2:
+        return stripped[:max_len]
+    if brand:
+        return f"محصول {brand}"[:max_len]
+    return "محصول اعلام‌شده"
+
+
 def _derive_title(caption: str, max_len: int = 80) -> str:
     cleaned = re.sub(r"[\u2066-\u2069\u200e\u200f]", "", caption or "")
     first_line = (cleaned.split("\n")[0] or "").strip()
     first_line = re.sub(r"[#@].*?$", "", first_line).strip()
-    return (first_line or "محصول بدون عنوان")[:max_len]
+    stripped = strip_price_pack_and_volume(first_line)
+    return (stripped or first_line or "محصول بدون عنوان")[:max_len]
 
 
 def _fold_fa(text: str) -> str:

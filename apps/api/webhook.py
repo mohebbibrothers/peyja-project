@@ -112,14 +112,19 @@ async def boxapi_webhook(
         from peyja.loop.dispatcher import (
             classify_events,
             hydrate_and_extract_official_page,
+            ingest_forwarded_dm_events,
             ingest_official_posts_event,
             learn_from_seller_echo,
             record_inbound,
         )
 
         official_sync: dict[str, Any] | None = None
-        if event_type == "action.list_posts":
+        if event_type == "action.list_posts" or str(payload.get("action", "")) == "list_posts":
             official_sync = await ingest_official_posts_event(session, payload)
+        else:
+            dm_fwd_sync = await ingest_forwarded_dm_events(session, payload)
+            if dm_fwd_sync is not None:
+                official_sync = dm_fwd_sync
 
         classified_list = classify_events(payload)
         for classified in classified_list:
