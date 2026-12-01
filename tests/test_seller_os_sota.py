@@ -370,11 +370,14 @@ def test_cpanel_qwen_diagnostics_and_zero_tunnel_bridge(
 
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as cli:
-                pr = await cli.get("/api/system/llm-probe", params={"chat_test": True})
+                pr = await cli.get(
+                    "/api/system/llm-probe", params={"chat_test": True, "vision_test": True}
+                )
                 assert pr.status_code == 200
                 pj = pr.json()
                 assert pj["reachable"] is True
                 assert pj["chat_test_ok"] is True
+                assert pj["vision_test_ok"] is True
                 assert pj["diagnosis_code"] == "ok"
 
                 pt = await cli.post(
@@ -457,4 +460,24 @@ def test_cpanel_qwen_diagnostics_and_zero_tunnel_bridge(
         assert "BOXAPI_API_KEY=keep-secret-1" in saved_env
         assert f"QWEN_BASE_URL={srv2.url}" in saved_env
         assert (isolated_seller_db.parent / "tmp" / "restart.txt").is_file()
-        assert json.loads(res_cfg.stdout)["probe"]["chat_test_ok"] is True
+        parsed_out = json.loads(res_cfg.stdout)
+        assert parsed_out["probe"]["chat_test_ok"] is True
+        assert parsed_out["probe"]["vision_test_ok"] is True
+
+    # ۴) مقاومت خودکار در برابر درگاه‌هایی که chat_template_kwargs را با HTTP 400 رد می‌کنند
+    from peyja.provider.llm import OpenAICompatProvider
+
+    def _reject_thinking(payload: dict[str, Any], _n: int) -> tuple[int, dict[str, Any]]:
+        if "chat_template_kwargs" in payload:
+            return 400, {"error": "Extra inputs are not permitted: chat_template_kwargs"}
+        return 200, {"choices": [{"message": {"content": '{"ok": true}'}}]}
+
+    with MockOpenAIServer(behavior=_reject_thinking) as srv3:
+        p_compat = OpenAICompatProvider(
+            srv3.url, "Qwen-VL-30B", enable_thinking=False, max_retries=1
+        )
+        out_txt = asyncio.run(p_compat.chat([{"role": "user", "content": "سلام"}]))
+        assert '"ok": true' in out_txt
+        assert len(srv3.requests) == 2
+        assert "chat_template_kwargs" not in srv3.requests[1]["payload"]
+        asyncio.run(p_compat.aclose())

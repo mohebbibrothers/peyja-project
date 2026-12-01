@@ -345,10 +345,12 @@ async def post_seller_copilot(req: CopilotReq) -> dict[str, Any]:
 async def get_system_llm_probe(
     reload_env: bool = Query(default=False),
     chat_test: bool = Query(default=False),
+    vision_test: bool = Query(default=False),
 ) -> dict[str, Any]:
     """آزمون زنده اتصال این سرور (مثل هاست cPanel) به Qwen محلی/پروکسی و عیب‌یابی خودکار."""
     return await diagnose_llm_connectivity(
         run_chat_test=chat_test,
+        run_vision_test=vision_test,
         reload_settings=reload_env,
     )
 

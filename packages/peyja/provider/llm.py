@@ -264,17 +264,34 @@ class OpenAICompatProvider:
 
         t0 = time.perf_counter()
         last: Exception | None = None
-        for attempt in range(self._max_retries):
+        dialect_stripped = False
+        attempt = 0
+        while attempt < self._max_retries:
             try:
                 resp = await self._client.post(
                     f"{self._base_url}/chat/completions",
                     headers=self._headers(),
                     json=payload,
                 )
+                if (
+                    resp.status_code in {400, 422}
+                    and not dialect_stripped
+                    and ("chat_template_kwargs" in payload or "response_format" in payload)
+                ):
+                    # درگاه‌های سازگار با OpenAI مثل LiteLLM/One-API گاهی پارامترهای غیر استاندارد را رد می‌کنند
+                    dialect_stripped = True
+                    if "chat_template_kwargs" in payload:
+                        payload.pop("chat_template_kwargs", None)
+                        self._enable_thinking = None
+                    if "response_format" in payload:
+                        payload.pop("response_format", None)
+                        self._json_mode = False
+                    continue
                 if resp.status_code in {408, 429, 500, 502, 503, 504}:
                     last = LlmError(f"HTTP {resp.status_code}: {resp.text[:240]}")
-                    if attempt + 1 < self._max_retries:
-                        await asyncio.sleep(_retry_delay(resp, attempt))
+                    attempt += 1
+                    if attempt < self._max_retries:
+                        await asyncio.sleep(_retry_delay(resp, attempt - 1))
                     continue
                 if resp.status_code >= 400:
                     raise LlmError(f"HTTP {resp.status_code}: {resp.text[:300]}")
@@ -308,8 +325,9 @@ class OpenAICompatProvider:
                 raise
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 last = e
-                if attempt + 1 < self._max_retries:
-                    await asyncio.sleep(min(0.5 * (2**attempt), 10.0))
+                attempt += 1
+                if attempt < self._max_retries:
+                    await asyncio.sleep(min(0.5 * (2 ** (attempt - 1)), 10.0))
             except (ValueError, KeyError, IndexError) as e:
                 raise LlmError(f"خطای ساختارِ پاسخ JSON: {e}") from e
         raise LlmError(f"مغزِ هوشمند پس از {self._max_retries} تلاش پاسخ نداد: {last}")
@@ -475,6 +493,17 @@ async def _tcp_probe(host: str, port: int, timeout: float = 2.5) -> dict[str, An
         }
 
 
+def _probe_png_data_uri() -> str:
+    """تولید یک تصویر ۶۴×۶۴ معتبر در حافظه (سازگار با انکودر پچِ ۲۸×۲۸ مدل‌های Qwen-VL)."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (64, 64), (210, 80, 120)).save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
 async def diagnose_llm_connectivity(
     *,
     base_url: str | None = None,
@@ -482,6 +511,7 @@ async def diagnose_llm_connectivity(
     api_key: str | None = None,
     verify_ssl: bool | None = None,
     run_chat_test: bool = False,
+    run_vision_test: bool = False,
     test_prompt: str | None = None,
     reload_settings: bool = False,
     client: httpx.AsyncClient | None = None,
@@ -534,6 +564,9 @@ async def diagnose_llm_connectivity(
         "chat_test_ok": None,
         "chat_latency_ms": None,
         "chat_preview": None,
+        "vision_test_ok": None,
+        "vision_latency_ms": None,
+        "vision_preview": None,
         "diagnosis_code": "unknown",
         "diagnosis_fa": "",
         "recommendations": [],
@@ -629,7 +662,38 @@ async def diagnose_llm_connectivity(
                 out["error"] = f"chat_test failed: {type(exc).__name__}: {exc}"
                 out["diagnosis_code"] = "chat_test_failed"
                 out["diagnosis_fa"] = (
-                    "لیست مدل‌ها پاسخ داد اما درخواست واقعی chat/completions با خطا مواجه شد."
+                    f"لیست مدل‌ها پاسخ داد اما درخواست chat/completions با خطا مواجه شد: {str(exc)[:140]}"
+                )
+                return out
+
+        if run_vision_test:
+            try:
+                vres = await prov.chat_detailed(
+                    [
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": 'تصویر را ببین و فقط JSON برگردان: {"vision_ok": true, "has_color": true}',
+                                },
+                                {"type": "image_url", "image_url": {"url": _probe_png_data_uri()}},
+                            ],
+                        }
+                    ],
+                    temperature=0,
+                    max_tokens=120,
+                )
+                out["vision_latency_ms"] = vres.latency_ms
+                out["vision_preview"] = vres.content[:200]
+                vparsed = parse_json_loose(vres.content)
+                out["vision_test_ok"] = isinstance(vparsed, dict)
+            except Exception as exc:
+                out["vision_test_ok"] = False
+                out["vision_error"] = f"{type(exc).__name__}: {exc}"
+                out["diagnosis_code"] = "vision_test_failed"
+                out["diagnosis_fa"] = (
+                    f"چت متنی سالم است اما ارسال تصویر (Vision) با خطا مواجه شد: {str(exc)[:140]}"
                 )
                 return out
 

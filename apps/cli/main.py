@@ -1537,12 +1537,17 @@ def vlm_probe_cmd(
         "--chat-test",
         help="ارسال یک درخواست آزمایشی واقعی به /chat/completions و سنجش زمان پاسخ",
     ),
+    vision_test: bool = typer.Option(
+        False,
+        "--vision-test",
+        help="تست چندوجهی ارسال تصویر ۶۴×۶۴ (برای مدل‌های Vision مثل Qwen-VL-30B)",
+    ),
     base_url: str = typer.Option("", "--base-url", help="آدرس اختیاری برای آزمایش"),
     api_key: str | None = typer.Option(None, "--api-key", help="توکن Bearer اختیاری برای آزمایش"),
     model: str = typer.Option("", "--model", help="نام مدل اختیاری برای آزمایش"),
     insecure: bool = typer.Option(False, "--insecure", help="ردکردن موقت اعتبارسنجی گواهی SSL"),
 ) -> None:
-    """بررسی دقیق دسترسی زنده به مدل Qwen (روی WireGuard یا پروکسی روی cPanel)."""
+    """بررسی دقیق دسترسی زنده به مدل Qwen (روی WireGuard یا درگاه عمومی HTTPS)."""
     from peyja.provider.llm import diagnose_llm_connectivity
 
     rep = asyncio.run(
@@ -1552,6 +1557,7 @@ def vlm_probe_cmd(
             api_key=api_key,
             verify_ssl=False if insecure else None,
             run_chat_test=chat_test,
+            run_vision_test=vision_test,
         )
     )
     typer.echo(json.dumps(rep, ensure_ascii=False, indent=2))
@@ -1579,6 +1585,9 @@ def configure_llm_cmd(
     ),
     test_after: bool = typer.Option(
         True, "--test/--no-test", help="اجرای فوری تست اتصال پس از ذخیره تنظیمات"
+    ),
+    vision_test: bool = typer.Option(
+        True, "--vision-test/--no-vision-test", help="تست هم‌زمان ارسال تصویر (Vision) هنگام تست"
     ),
 ) -> None:
     """تنظیم امن و یک‌مرحله‌ای متغیرهای Qwen در فایل .env بدون آسیب به کلیدهای BoxAPI."""
@@ -1648,6 +1657,7 @@ def configure_llm_cmd(
                     updates["QWEN_VERIFY_SSL"] == "true" if "QWEN_VERIFY_SSL" in updates else None
                 ),
                 run_chat_test=True,
+                run_vision_test=vision_test,
                 reload_settings=True,
             )
         )
