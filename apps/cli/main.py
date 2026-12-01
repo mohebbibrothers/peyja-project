@@ -314,12 +314,16 @@ async def _sync_official(account_id: str = "") -> None:
 
 
 @app.command()
-def build(username: str, out: Path = typer.Option(Path("out"), help="پوشه‌ی خروجی")) -> None:
+def build(
+    username: str,
+    out: Path = typer.Option(Path("out"), help="پوشه‌ی خروجی"),
+    max_media: int = typer.Option(12, "--max-media", min=1, max=60, help="سقف پست‌های کرال‌شده"),
+) -> None:
     """فرمان نمایشی: «کاتالوگ بساز» — crawl + extract + products.json + گزارش فروشنده."""
-    asyncio.run(_build(username, out))
+    asyncio.run(_build(username, out, max_media=max_media))
 
 
-async def _build(username: str, out: Path) -> None:
+async def _build(username: str, out: Path, *, max_media: int = 12) -> None:
     import time
 
     from sqlalchemy import select
@@ -341,18 +345,21 @@ async def _build(username: str, out: Path) -> None:
     try:
         async with factory() as session:
             crawler = Crawler(session, provider)
-            crawl_stats = await crawler.crawl_page(username)
+            crawl_stats = await crawler.crawl_page(username, max_media=max_media)
 
+            target_page = (
+                await session.execute(select(Page).where(Page.username == username))
+            ).scalar_one()
             pipeline = ExtractionPipeline(session, ai=ai)
-            extract_stats = await pipeline.run_for_page(
-                (await session.execute(select(Page).where(Page.username == username)))
-                .scalar_one()
-                .id
-            )
+            extract_stats = await pipeline.run_for_page(target_page.id)
             await session.commit()
 
-            # خروجی products.json
-            products = (await session.execute(select(Product))).scalars().all()
+            # خروجی products.json مخصوص همین صفحه
+            products = (
+                (await session.execute(select(Product).where(Product.page_id == target_page.id)))
+                .scalars()
+                .all()
+            )
             catalog = []
             for p in products:
                 variants = (
@@ -408,7 +415,7 @@ async def _build(username: str, out: Path) -> None:
 
 def _seller_report(username: str, crawl: dict, extract: dict, catalog: list, elapsed: float) -> str:
     confirmed = sum(1 for p in catalog if p["status"] == "confirmed")
-    low = extract.get("low_confidence", 0)
+    low = extract.get("human_review", extract.get("low_confidence", 0))
     lines = [
         f"# گزارش فروشنده — @{username}",
         "",
@@ -1287,6 +1294,14 @@ async def _vlm_gold(
             f = lambda x: "—" if x is None else f"{x:.0%}"  # noqa: E731
             typer.echo(f"  {key}: آفلاین={f(ov)} · VLM={f(vv)} · ترکیبی={f(hv)}")
     h2h = report.get("head_to_head") or {}
+    mm = report.get("multimodal") or {}
+    if mm.get("samples_expecting_images"):
+        typer.echo(
+            f"\n🖼 تصاویر چندوجهی: {mm.get('samples_with_images_attached', 0)}/{mm.get('samples_expecting_images')} "
+            f"نمونه ({mm.get('images_attached', 0)}/{mm.get('images_referenced', 0)} فایل پیوست شد)"
+        )
+    if mm.get("warning"):
+        typer.echo(f"⚠️ {mm['warning']}")
     typer.echo(
         f"\n⚔️ رو‌در‌رو: بردِ VLM={h2h.get('vlm_wins', 0)} · "
         f"بردِ آفلاین={h2h.get('offline_wins', 0)} · "
@@ -2001,16 +2016,28 @@ def _summarize_webhook_payload(payload: object) -> dict[str, object]:
     data = payload.get("data")
     data_keys = sorted(data.keys())[:15] if isinstance(data, dict) else []
     posts = _extract_posts_list(data) or _extract_posts_list(payload)
+    ev_type = str(payload.get("event_type") or "")
     action_status = None
     action_error = None
     result_summary: dict[str, object] | None = None
+    dm_meta: dict[str, object] | None = None
     if isinstance(data, dict):
         action_status = data.get("status")
         if action_status is None and "success" in data:
             action_status = "ok" if data.get("success") else "failed"
-        raw_err = data.get("error") or data.get("message") or data.get("detail")
+        raw_err = data.get("error") or data.get("detail")
+        if raw_err is None and not ev_type.startswith("messaging") and ev_type != "message_echoes":
+            msg_val = data.get("message")
+            if msg_val is not None and not isinstance(msg_val, dict):
+                raw_err = msg_val
         if raw_err:
             action_error = str(raw_err)[:180]
+        if isinstance(data.get("message"), dict):
+            dm_msg = data["message"]
+            dm_meta = {
+                "dm_has_text": bool(dm_msg.get("text")),
+                "dm_is_echo": bool(dm_msg.get("is_echo")) or ev_type == "message_echoes",
+            }
         if "result" in data:
             res_val = data.get("result")
             r_len = len(res_val) if isinstance(res_val, (list, dict, str)) else None
@@ -2019,7 +2046,6 @@ def _summarize_webhook_payload(payload: object) -> dict[str, object]:
                 r_keys = sorted(str(k) for k in res_val)[:12]
             elif isinstance(res_val, list) and res_val and isinstance(res_val[0], dict):
                 r_keys = sorted(str(k) for k in res_val[0])[:12]
-            ev_type = str(payload.get("event_type") or "")
             r_preview = (
                 str(res_val)[:160]
                 if ev_type.startswith("action.") and res_val not in (None, [], {})
@@ -2040,6 +2066,8 @@ def _summarize_webhook_payload(payload: object) -> dict[str, object]:
         "action_error": action_error,
         "posts_detected": len(posts),
     }
+    if dm_meta is not None:
+        out.update(dm_meta)
     if result_summary is not None:
         out.update(result_summary)
     return out
@@ -2180,11 +2208,27 @@ def rehydrate_official_cmd(
                     )
                 ).scalar_one()
             )
+        diagnosis_fa: str | None = None
+        if replayed == 0 and raw_cnt <= 1:
+            if (
+                isinstance(data_api_fallback, dict)
+                and data_api_fallback.get("is_private") is False
+                and data_api_fallback.get("media_count") == 0
+            ):
+                diagnosis_fa = (
+                    f"صفحه‌ی @{target_username or 'موردنظر'} در اینستاگرام ۰ پست منتشرشده دارد "
+                    "(media_count=0)؛ هم وب‌هوک رسمی action.list_posts و هم Data API سالم پاسخ داده‌اند. "
+                    "برای آزمون استخراج چندوجهی روی یک فروشگاه دارای پست می‌توانید `peyja build <username> --max-media 6` اجرا کنید."
+                )
+            elif isinstance(data_api_fallback, dict) and data_api_fallback.get("is_private"):
+                diagnosis_fa = f"صفحه‌ی @{target_username or 'موردنظر'} خصوصی (private) است؛ Data API تنها پست‌های عمومی را می‌خواند."
+
         return {
             "ok": True,
             "replayed_webhooks": replayed,
             "skipped_webhooks": skipped_webhooks,
             "data_api_fallback": data_api_fallback,
+            "diagnosis_fa": diagnosis_fa,
             "ingest_archived_posts": ingest_archived,
             "raw_items_count": raw_cnt,
             "media_files_count": mf_cnt,

@@ -57,23 +57,25 @@ VLM_SYSTEM_PROMPT = (
     "هشتگ‌های فروشگاهی، واژگانِ بومی («توافقی»، «دایرکت»، «۵۵۰💸») و دام‌های متنی آشنایی کامل داری.\n\n"
     "## پروتکلِ استخراج (گام‌به‌گام — دقیقاً به همین ترتیب اجرا کن)\n"
     "۱. **اصلِ دسته‌یابی در فروشگاه‌های اینستاگرام ایران:**\n"
-    "   بیشتر پست‌های یک فروشگاه آرایشی‌بهداشتی — از جمله ریلزهای شوخ/POV/تعاملی («مامانمم خریدههه😂»، «POV: وارد یخچال رویاهات شدی»، "
-    "«من که انتخابم مشخصه!»، «فهمیدی یا بیشتر بگم؟»، «یه اعتراف کنید»، «بفرست براش»، «ثبت سفارش دایرکت»)، "
+    "   بیشتر پست‌های یک فروشگاه آرایشی‌بهداشتی — از جمله ریلزهای شوخ/POV/تعاملی با هشتگ‌های آرایشی یا پوستی («مامانمم خریدههه😂»، «POV: وارد یخچال رویاهات شدی»، "
+    "«من که انتخابم مشخصه!»، «فهمیدی یا بیشتر بگم؟» حتی اگر فقط `#پک_آرایشی` داشته باشد، «یه اعتراف کنید / برنامه پست رو چک کردین»، «بفرست براش»، «مغزت همین شکلیه»، «ثبت سفارش دایرکت»)، "
     "پست‌های مراقبت/روتین پوستی («پوست زیباتر»، `#روتین_پوستی`, `#ضد_جوش`, `#مراقبت_پوست`, `#محصولات_مراقبتی`)، "
-    "مسابقه/قرعه‌کشی محصول مشخص («قرعه‌کشی سایه و رژگونه»)، نظرسنجی انتخاب برند («اولین برندی که سمتش میری چیه؟ سنتلا/فارماسی/اسنس»)، "
+    "قرعه‌کشیِ کالای مشخص («قرعه‌کشی سایه و رژگونه استیکی»)، نظرسنجی انتخاب برند («اولین برندی که سمتش میری چیه؟ سنتلا/فارماسی/اسنس»)، "
     "معرفی برند یا مجموعه محصول بدون قیمت (مثل «خانه عطر ANTÉROS» یا «چرا برس فلکسی و موس مو؟»)، "
-    "پست‌های «همه محصولات موجود» یا `#پک_آرایشی` / `#آرایش` / `#لوازم_آرایشی` — **همگی دسته‌ی مشخص فروشگاهی دارند (`extraction_successful=true`)**؛ "
+    "پست‌های «همه محصولات موجود» با دسته‌ی غالب یا `#پک_آرایشی` / `#آرایش` / `#لوازم_آرایشی` — **همگی دسته‌ی مشخص فروشگاهی دارند (`extraction_successful=true`)**؛ "
     "حتی اگر قیمت یا نامِ دقیقِ محصول در کپشن نیامده باشد (در نبود قیمت، `price_toman=null` بگذار ولی `extraction_successful` را هرگز `false` نکن!).\n"
-    "   - وقتی هشتگ‌های چند دسته کنار هم آمده‌اند، حتماً بر اساس **اکثریت شمارش** دسته‌ی غالب را انتخاب کن "
-    "(مثلاً `#محصولات_مراقبتی` + `#روتین_پوستی` = ۲ پوستی در برابر `#لوازم_آرایشی` = ۱ آرایشی ← `skincare`، نه صرفاً اولین هشتگ!).\n"
+    "   - **بر اساس اکثریت شمارشِ همه‌ی هشتگ‌ها:** قبل از انتخاب دسته، همه‌ی هشتگ‌های آرایشی، پوستی، مو و بهداشتی را بشمار و هرگز به اولین هشتگ بسنده نکن "
+    "(مثلاً وقتی `#لوازم_آرایشی` (۱) کنار `#محصولات_مراقبتی` + `#روتین_پوستی` (۲) آمده، پوستی ۲ به ۱ برنده است ← `skincare`).\n"
     "   - **فقط و فقط** در این موارد `category: null` و `extraction_successful=false` بگذار:\n"
-    "     (الف) طنز یا متن غیرمرتبط با کاتالوگ بدون محصول فروشگاهی («پیازای خیانت‌کار 😂🧅»، «😌😂 #فان #چالش»، "
-    "«از آنلاین‌شاپ‌های کوچک حمایت کنید» بدون محصول مشخص، یا اظهارنظر درباره‌ی چهره/پوست شرکت‌کنندگان برنامه و سریال مثل `#عشق_ابدی` و «پوست این دخترا بهتر از سری قبل بود»).\n"
-    "     (ب) معرفیِ کلیِ کل پیج با **تساویِ دسته‌های مختلف** یا تبلیغ شهر/فروشگاه عمومی بدون کالای مشخص ("
-    "«اینجا میاندوآبه / دیگر لازم نیست راهی مهاباد بشی»، «از صفر تا صد روتین در [فروشگاه] پیدا میشه»، «زیبایی از انتخاب‌های درست شروع میشه»).\n"
-    "     (ج) اطلاعیه‌ی صرفِ جایزه نقدی/گیفت‌کارت («گیفت کارت ۱ میلیون تومانی»)، مسابقه عکاسی یا معما/رمز جایزه‌دار بدون فروش تکی («رمز [برند] رو پیدا کن، جایزه ببر!»، «شرایط شرکت در قرعه‌کشی»)، "
-    "تخفیف کلیِ همه‌ی محصولات فروشگاه یا کد تخفیف درگاه («کد تخفیف اسنپ‌پی/ترب‌پی»؛ "
-    "مگر اینکه در **اسلایدهای کاروسل** یا **فریم‌های ویدیو** محصولات مشخص با نام و قیمت جداگانه معرفی شده باشند!).\n"
+    "     (الف) جوکِ واقعیِ غیرمرتبط با کاتالوگ (مثل «پیازای خیانت‌کار 😂🧅» یا `#فان #چالش` بی‌هیچ برند یا هشتگ دسته‌محصول)، «از آنلاین‌شاپ‌های کوچک حمایت کنید» بدون محصول مشخص، "
+    "یا کامنتِ سریالی/برنامه‌ای دربارهٔ چهره و پوست افراد («پوست این دخترا بهتر از سری قبل بود» + `#عشق_ابدی` بدون نام کالا/برند — حتی اگر بنویسد «همه محصولات قابل سفارش هستند»). "
+    "توجه: لحن شوخ و `😂` همراه با هشتگ‌های `#آرایش`/`#لوازم_آرایشی` یا برندها طنزِ بی‌ربط نیست ← استخراج کن!\n"
+    "     (ب) معرفیِ کلیِ کل فروشگاه یا دسته‌بندیِ هم‌وزنِ متعادل بدون کالای مشخص: "
+    "(۱) وقتی تساوی دقیقِ دسته‌ها وجود دارد (مثل «همه محصولات موجود ✅» همراه با `#محصولات_آرایشی` (۱) + `#روتین_پوستی` (۱) + `#لوازم_بهداشتی` (۱) + `#فان` بدون برند و نام محصول)، "
+    "(۲) معرفی شهر/فروشگاه یا فهرست کردنِ چند دپارتمانِ کلی کنار هم بدون حتی یک نامِ محصول یا برند مشخص («توی [فروشگاه] همه‌چی فراهمه: انواع محصولات مراقبت پوست + لوازم آرایشی متنوع»، «دیگر لازم نیست راهی مهاباد بشی»، «از صفر تا صد روتین»، «زیبایی از انتخاب‌های درست شروع میشه»).\n"
+    "     (ج) اطلاعیه‌ی صرفِ گیفت‌کارت/جایزه نقدی («گیفت کارت ۱ میلیون تومانی»)، مسابقه عکاسی یا معمای پیداکردن رمز برند بدون کالای مشخص («رمز [برند] رو پیدا کن، جایزه ببر!»)، "
+    "تخفیف کلیِ فروشگاه یا کد تخفیف درگاه («کد تخفیف اسنپ‌پی/ترب‌پی»؛ "
+    "مگر اینکه در **اسلایدهای کاروسل** یا **فریم‌های ویدیو** محصولات مشخص با نام و قیمت جداگانه معرفی شده باشند؛ و نیز اگر خودِ جایزه یک کالای مشخص است مثل «قرعه‌کشی سایه و رژگونه» حتماً `extraction_successful=true` بگذار!).\n"
     "۱.۵ **پست‌های چنداسلایده (کاروسل) و ویدیو/ریلز:**\n"
     "   - وقتی چند تصویر پیوست شده، **همه‌ی اسلایدها و فریم‌ها** را یکی‌یکی بخوان (فقط به کاور اکتفا نکن!). "
     "اگر در کپشن نوشته «اسلایدها رو ورق بزن» ولی در اسلایدهای ۲ به بعد ۶ محصول جداگانه با قیمت خط‌خورده و قیمت جدید آمده، "
@@ -546,13 +548,26 @@ class ExtractionPipeline:
         title = (vlm.title_fa if vlm and vlm.title_fa else None) or _derive_title(caption_text)
         v_prod_cats = [str(p.category) for p in (vlm.products or []) if p.category] if vlm else []
         v_dom_cat = Counter(v_prod_cats).most_common(1)[0][0] if v_prod_cats else None
-        has_vlm_multimodal = bool(
+        has_vlm_mm_slide = bool(
             vlm
             and len(vlm.products or []) >= 2
-            and vlm.price_toman
+            and (vlm.price_toman or any(p.price_toman for p in (vlm.products or [])))
             and not (regex_price and regex_price.confidence >= 0.8 and regex_price.value_toman)
-            and v_dom_cat == vlm.category
         )
+        has_vlm_multimodal = bool(
+            has_vlm_mm_slide and vlm is not None and v_dom_cat == vlm.category
+        )
+
+        def _schema_item_has_spec(item: Any) -> bool:
+            nm = " ".join(str(getattr(item, "name_fa", "") or "").split()).strip()
+            if _fold_fa(nm) in _PLACEHOLDER_NAMES:
+                nm = ""
+            return bool(
+                _clean_vlm_brand(getattr(item, "brand", None))
+                or getattr(item, "price_toman", None)
+                or (nm and (find_product_name(nm) is not None or re.search(r"[A-Za-z0-9]{2,}", nm)))
+            )
+
         category = choose_hybrid_category(
             caption_text,
             vlm.category if vlm else None,
@@ -560,9 +575,16 @@ class ExtractionPipeline:
             vlm_has_specific=bool(
                 vlm
                 and (
-                    vlm.products
-                    or _clean_vlm_brand(vlm.brand)
-                    or find_product_name(vlm.product_name or "") is not None
+                    _clean_vlm_brand(vlm.brand)
+                    or any(_schema_item_has_spec(p) for p in (vlm.products or []))
+                    or (
+                        vlm.product_name
+                        and _fold_fa(" ".join(vlm.product_name.split())) not in _PLACEHOLDER_NAMES
+                        and (
+                            find_product_name(vlm.product_name) is not None
+                            or re.search(r"[A-Za-z0-9]{2,}", vlm.product_name)
+                        )
+                    )
                 )
             ),
             vlm_term_matches_cat=bool(
@@ -574,15 +596,38 @@ class ExtractionPipeline:
             has_vlm_multimodal_evidence=has_vlm_multimodal,
         )
         brand = choose_hybrid_brand(vlm.brand if vlm else None, find_brand(caption_text))
-        colors = list(dict.fromkeys([*(vlm.colors if vlm else []), *signals.colors]))
-        shades = list(dict.fromkeys([*(vlm.shades if vlm else []), *signals.shades]))
-        sizes = list(dict.fromkeys([*(vlm.sizes if vlm else []), *signals.sizes]))
-        if vlm and vlm.volume_ml is not None:
-            v_str = (
-                str(int(vlm.volume_ml)) if float(vlm.volume_ml).is_integer() else str(vlm.volume_ml)
+        colors = list(
+            dict.fromkeys(
+                [
+                    *(vlm.colors if vlm else []),
+                    *(c for p in (vlm.products or [] if vlm else []) for c in (p.colors or [])),
+                    *signals.colors,
+                ]
             )
-            if v_str not in sizes:
-                sizes.append(v_str)
+        )
+        shades = list(
+            dict.fromkeys(
+                [
+                    *(vlm.shades if vlm else []),
+                    *(sh for p in (vlm.products or [] if vlm else []) for sh in (p.shades or [])),
+                    *signals.shades,
+                ]
+            )
+        )
+        sizes = list(
+            dict.fromkeys(
+                [
+                    *(vlm.sizes if vlm else []),
+                    *(sz for p in (vlm.products or [] if vlm else []) for sz in (p.sizes or [])),
+                    *signals.sizes,
+                ]
+            )
+        )
+        for vol in [vlm.volume_ml, *(p.volume_ml for p in (vlm.products or []))] if vlm else []:
+            if vol is not None:
+                v_str = str(int(vol)) if float(vol).is_integer() else str(vol)
+                if v_str not in sizes:
+                    sizes.append(v_str)
         stock_state = _infer_stock_state(
             caption_text,
             has_price=bool(price_toman),
@@ -591,12 +636,6 @@ class ExtractionPipeline:
         )
 
         # ── فهرستِ محصولات: چندمحصوله‌ی VLM ← یا چندمحصوله‌ی آفلاین ← یا تک‌محصوله ──
-        has_vlm_mm_slide = bool(
-            vlm
-            and len(vlm.products or []) >= 2
-            and vlm.price_toman
-            and not (regex_price and regex_price.confidence >= 0.8 and regex_price.value_toman)
-        )
         single_name = prefer_product_name(
             vlm.product_name if vlm else None,
             find_product_name(caption_text),
@@ -605,16 +644,11 @@ class ExtractionPipeline:
             has_vlm_multimodal=has_vlm_mm_slide,
         )
         multi_offline = ExtractionPipeline.extract_multi_fa(caption_text)
-        if vlm and vlm.products:
-            specs: list[dict[str, Any]] = [
+        v_prod_dicts = (
+            [
                 {
-                    "name": clean_product_name(
-                        p.name_fa,
-                        brand=canonical_brand(p.brand) or p.brand or brand,
-                        colors=p.colors or (),
-                        shades=p.shades or (),
-                    ),
-                    "title": p.name_fa or _derive_title(caption_text),
+                    "name_fa": p.name_fa,
+                    "product_name": p.name_fa,
                     "category": p.category or category,
                     "brand": canonical_brand(p.brand) or p.brand or brand,
                     "colors": p.colors or [],
@@ -622,40 +656,65 @@ class ExtractionPipeline:
                     "sizes": p.sizes or [],
                     "volume_ml": p.volume_ml,
                     "spf": p.spf,
-                    "price": p.price_toman,
-                    "old_price": p.old_price_toman,
-                    "old_conf": 0.8,
-                    "stock": p.stock_state,
-                    "method": "vlm+frames" if image_paths else "vlm",
-                    "confidence": max(vlm.confidence, 0.5),
+                    "price_toman": p.price_toman,
+                    "old_price_toman": p.old_price_toman,
+                    "stock_state": p.stock_state,
                 }
                 for p in vlm.products
             ]
-        elif len(multi_offline) > 1:
-            specs = [
+            if (vlm and vlm.products)
+            else []
+        )
+        fused_multi = (
+            hybrid_fuse_products(
+                multi_offline if len(multi_offline) >= 2 else [],
+                v_prod_dicts,
+                top_category=category,
+                top_brand=brand,
+                has_vlm_multimodal_slide=has_vlm_mm_slide,
+            )
+            if (len(multi_offline) >= 2 or len(v_prod_dicts) >= 2)
+            else []
+        )
+        if fused_multi:
+            specs: list[dict[str, Any]] = [
                 {
                     "name": clean_product_name(
-                        m["product_name"],
-                        brand=m["brand"] or brand,
-                        colors=m["colors"],
-                        shades=m["shades"],
+                        m.get("product_name") or m.get("name_fa"),
+                        brand=canonical_brand(m.get("brand")) or m.get("brand") or brand,
+                        colors=m.get("colors") or (),
+                        shades=m.get("shades") or (),
                     ),
-                    "title": m["product_name"] or _derive_title(m["span"]),
-                    "category": m["category"] or category,
-                    "brand": m["brand"] or brand,
-                    "colors": m["colors"],
-                    "shades": m["shades"],
-                    "sizes": m["sizes"],
-                    "volume_ml": None,
-                    "spf": None,
-                    "price": m["price_toman"],
-                    "old_price": m["old_price_toman"],
+                    "title": m.get("product_name")
+                    or m.get("name_fa")
+                    or _derive_title(caption_text),
+                    "category": m.get("category") or category,
+                    "brand": canonical_brand(m.get("brand")) or m.get("brand") or brand,
+                    "colors": m.get("colors") or [],
+                    "shades": m.get("shades") or [],
+                    "sizes": m.get("sizes") or [],
+                    "volume_ml": m.get("volume_ml"),
+                    "spf": m.get("spf"),
+                    "price": m.get("price_toman"),
+                    "old_price": m.get("old_price_toman"),
                     "old_conf": 0.8,
-                    "stock": m["stock_state"] if m["stock_state"] != "unknown" else stock_state,
-                    "method": m["method"],
-                    "confidence": max(float(m["confidence"]), confidence * 0.5),
+                    "stock": (
+                        m.get("stock_state")
+                        if m.get("stock_state") and m.get("stock_state") != "unknown"
+                        else stock_state
+                    ),
+                    "method": (
+                        "vlm+frames"
+                        if (v_prod_dicts and image_paths)
+                        else ("vlm" if v_prod_dicts else (m.get("method") or "caption"))
+                    ),
+                    "confidence": max(
+                        float(vlm.confidence) if vlm else 0.0,
+                        float(m.get("confidence") or 0.0),
+                        confidence * 0.5,
+                    ),
                 }
-                for m in multi_offline
+                for m in fused_multi
             ]
         else:
             cleaned_single = clean_product_name(
@@ -1148,9 +1207,9 @@ class ExtractionPipeline:
                 if vres.get("transcript"):
                     transcript_parts.append(str(vres["transcript"]))
 
-        if len(img_candidates) > 8:
-            step = (len(img_candidates) - 1) / 7
-            img_candidates = [img_candidates[round(i * step)] for i in range(8)]
+        if len(img_candidates) > 16:
+            step = (len(img_candidates) - 1) / 15
+            img_candidates = [img_candidates[round(i * step)] for i in range(16)]
 
         transcript = "\n".join(transcript_parts).strip() or None
         return img_candidates, transcript
@@ -1224,9 +1283,10 @@ class ExtractionPipeline:
         )
         user_content: str | list[dict[str, Any]] = user_prompt
         if image_paths:
+            edge_px = 896 if len(image_paths) > 8 else 1024
             parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
             for img in image_paths:
-                mime, b64 = _encode_image_for_vlm(img, max_edge_px=1024)
+                mime, b64 = _encode_image_for_vlm(img, max_edge_px=edge_px)
                 parts.append(
                     {"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64}"}}
                 )
@@ -1423,17 +1483,30 @@ def choose_hybrid_brand(vlm_brand: str | None, offline_brand: str | None) -> str
     return v_clean
 
 
+_STORE_INTRO_CUE_RE = re.compile(
+    r"(?:پیج(?:م|مون)?|فروشگاه|خوش\s*اومدید|همراه\s*شماییم|همه[‌ ]?چی\s+برای|انواع\s+محصولات|"
+    r"بخشی\s+از\s+محصولات|از\s+[^\n.]{2,32}\s+تا\s+[^\n.]{2,32})"
+)
+
+
 def body_is_balanced_mixed(caption: str) -> bool:
-    """آیا بدنه‌ی اصلی (پیش از هشتگ) هر دو دسته‌ی آرایشی و پوستی را هم‌وزن و بی‌نام‌محصول دارد؟"""
+    """آیا بدنه‌ی اصلی معرفی کلی پیج/فروشگاه مختلط است یا کل کپشن بین آرایشی و پوستی متعادل است؟"""
     body = re.sub(r"#\S+", " ", caption or "")
     bc, bspec = count_category_signals(body)
-    return (
+    if not (
         bspec == 0
         and not find_brand(body)
         and bc.get("makeup", 0) > 0
         and bc.get("skincare", 0) > 0
         and bc.get("makeup", 0) == bc.get("skincare", 0)
-    )
+    ):
+        return False
+    body_folded = _fold_fa(body.replace("\u200c", " "))
+    if _STORE_INTRO_CUE_RE.search(body_folded):
+        return True
+    full_counts, _ = count_category_signals(caption)
+    ranked = full_counts.most_common()
+    return len(ranked) < 2 or ranked[0][1] == ranked[1][1]
 
 
 def should_override_vlm_abstention(caption: str, offline_category: str | None) -> bool:
@@ -1632,6 +1705,231 @@ def prefer_product_name(
     return base
 
 
+_GENERIC_PRODUCT_HEAD_SET = frozenset(
+    {
+        "عطر",
+        "ادکلن",
+        "ادوپرفیوم",
+        "رژ",
+        "رژ لب",
+        "رژلب",
+        "کرم",
+        "سرم",
+        "شامپو",
+        "برس",
+        "ضد افتاب",
+        "ضدافتاب",
+        "بالم",
+        "تینت",
+        "پرفیوم",
+        "محصول",
+        "کالا",
+    }
+)
+
+
+def _norm_prod_dict(
+    p: dict[str, Any],
+    *,
+    default_category: str | None = None,
+    default_brand: str | None = None,
+) -> dict[str, Any] | None:
+    raw_name = str(p.get("product_name") or p.get("name_fa") or "").strip()
+    if _fold_fa(raw_name) in _PLACEHOLDER_NAMES:
+        raw_name = ""
+    raw_brand = _clean_vlm_brand(p.get("brand")) or default_brand
+    colors = list(dict.fromkeys([str(x) for x in (p.get("colors") or []) if x]))
+    shades = list(dict.fromkeys([str(x) for x in (p.get("shades") or []) if x]))
+    sizes = list(dict.fromkeys([str(x) for x in (p.get("sizes") or []) if x]))
+    cleaned = clean_product_name(
+        raw_name or None,
+        brand=raw_brand,
+        colors=colors,
+        shades=shades,
+    )
+    if not (cleaned or raw_brand or p.get("price_toman")):
+        return None
+    return {
+        **p,
+        "product_name": cleaned,
+        "name_fa": cleaned,
+        "brand": canonical_brand(raw_brand) or raw_brand if raw_brand else None,
+        "category": p.get("category") or default_category,
+        "colors": colors,
+        "shades": shades,
+        "sizes": sizes,
+    }
+
+
+def _prod_tokens(name: str | None) -> set[str]:
+    stop = {"و", "با", "یا", "در", "برای", "از"}
+    folded = _fold_fa((name or "").replace("\u200c", " "))
+    return {w for w in folded.split() if w and w not in stop}
+
+
+def _same_subproduct(a: dict[str, Any], b: dict[str, Any], *, same_brand_pack: bool) -> bool:
+    na = str(a.get("product_name") or a.get("name_fa") or "").strip()
+    nb = str(b.get("product_name") or b.get("name_fa") or "").strip()
+    ta, tb = _prod_tokens(na), _prod_tokens(nb)
+    fa = "".join(_fold_fa(na.replace("\u200c", " ")).split())
+    fb = "".join(_fold_fa(nb.replace("\u200c", " ")).split())
+    if ta and tb:
+        # اگر یک نام اختصاصی چندکلمه‌ای است (مثل «عطر RUBRA») با نام صرفاً عمومیِ تک‌کلمه‌ای («عطر») قاطی نشود
+        if same_brand_pack and len(ta) >= 2 and _fold_fa(nb).strip() in _GENERIC_PRODUCT_HEAD_SET:
+            return False
+        if len(ta & tb) / len(ta) >= 0.5:
+            return True
+        if len(ta & tb) / len(tb) >= 0.5:
+            return True
+    if fa and fb and (fa in fb or (fb in fa and (not same_brand_pack or len(fb) >= 4))):
+        return True
+    if not same_brand_pack and a.get("brand") and b.get("brand"):
+        ba = "".join(_fold_fa(str(a["brand"])).split())
+        bb = "".join(_fold_fa(str(b["brand"])).split())
+        if ba and bb and (ba == bb or ba in bb or bb in ba):
+            return True
+    return False
+
+
+def _is_generic_or_redundant_vlm_item(
+    v: dict[str, Any],
+    existing: list[dict[str, Any]],
+) -> bool:
+    vn = str(v.get("product_name") or v.get("name_fa") or "").strip()
+    if not vn:
+        return True
+    vf = _fold_fa(vn.replace("\u200c", " ")).strip()
+    if vf in _GENERIC_PRODUCT_HEAD_SET and not v.get("price_toman"):
+        return True
+    vtoks = _prod_tokens(vn)
+    for ex in existing:
+        en = str(ex.get("product_name") or ex.get("name_fa") or "").strip()
+        etoks = _prod_tokens(en)
+        if vtoks and etoks and (vtoks <= etoks or etoks <= vtoks):
+            return True
+    return False
+
+
+def hybrid_fuse_products(
+    offline_products: list[dict[str, Any]],
+    vlm_products: list[dict[str, Any]],
+    *,
+    top_category: str | None = None,
+    top_brand: str | None = None,
+    has_vlm_multimodal_slide: bool = False,
+) -> list[dict[str, Any]]:
+    """ترکیب هوشمند فهرست محصولات چندمحصوله (منبع واحد بین بنچ‌مارک و پایپ‌لاین تولید).
+
+    - اگر اسلایدهای کاروسل/ویدیو محصولات واقعی جدیدی با قیمت آورده‌اند (`has_vlm_multimodal_slide`),
+      فهرستِ چندوجهیِ VLM جایگزینِ واژه‌های معرفی کپشن می‌شود.
+    - اگر موتور قطعی ≥۲ محصول واقعی از ساختار کپشن (کالکشن/جفت‌محصول/شماره‌گذاری) استخراج کرده است،
+      تک‌تک آن‌ها حفظ می‌شوند، با قیمت/رنگ/شید/برند VLM غنی می‌گردند، و مواردِ جنریکِ ناقص VLM
+      هرگز فهرست کامل کپشن را سرنگون نمی‌کنند.
+    """
+    o_norm = [
+        x
+        for p in offline_products
+        if isinstance(p, dict)
+        and (x := _norm_prod_dict(p, default_category=top_category, default_brand=top_brand))
+        is not None
+    ]
+    v_norm = [
+        x
+        for p in vlm_products
+        if isinstance(p, dict)
+        and (x := _norm_prod_dict(p, default_category=top_category, default_brand=top_brand))
+        is not None
+    ]
+    if has_vlm_multimodal_slide and len(v_norm) >= 2:
+        return v_norm
+
+    if len(o_norm) >= 2:
+        if not v_norm:
+            return o_norm
+        distinct_brands = {
+            str(o.get("brand") or "").strip().lower() for o in o_norm if o.get("brand")
+        }
+        same_brand_pack = len(distinct_brands) <= 1
+        used_v: set[int] = set()
+        merged: list[dict[str, Any]] = []
+        for o in o_norm:
+            matched_idx: int | None = None
+            for vi, v in enumerate(v_norm):
+                if vi in used_v:
+                    continue
+                if _same_subproduct(o, v, same_brand_pack=same_brand_pack):
+                    matched_idx = vi
+                    break
+            if matched_idx is None:
+                merged.append(o)
+                continue
+            used_v.add(matched_idx)
+            v = v_norm[matched_idx]
+            o_name = str(o.get("product_name") or "").strip()
+            v_name = str(v.get("product_name") or "").strip()
+            o_toks, v_toks = _prod_tokens(o_name), _prod_tokens(v_name)
+            chosen_name = (
+                v_name
+                if (v_name and len(v_name) > len(o_name) and o_toks and o_toks <= v_toks)
+                else (o_name or v_name)
+            )
+            o_stock = str(o.get("stock_state") or "unknown")
+            v_stock = str(v.get("stock_state") or "unknown")
+            price = o.get("price_toman") or v.get("price_toman")
+            stock = (
+                "in_stock"
+                if price and o_stock == "unknown"
+                else (v_stock if o_stock == "unknown" and v_stock != "unknown" else o_stock)
+            )
+            merged.append(
+                {
+                    **o,
+                    "product_name": chosen_name or None,
+                    "name_fa": chosen_name or None,
+                    "brand": o.get("brand") or v.get("brand"),
+                    "category": o.get("category") or v.get("category") or top_category,
+                    "price_toman": price,
+                    "old_price_toman": o.get("old_price_toman") or v.get("old_price_toman"),
+                    "colors": list(
+                        dict.fromkeys([*(o.get("colors") or []), *(v.get("colors") or [])])
+                    ),
+                    "shades": list(
+                        dict.fromkeys([*(o.get("shades") or []), *(v.get("shades") or [])])
+                    ),
+                    "sizes": list(
+                        dict.fromkeys([*(o.get("sizes") or []), *(v.get("sizes") or [])])
+                    ),
+                    "volume_ml": o.get("volume_ml") or v.get("volume_ml"),
+                    "spf": o.get("spf") or v.get("spf"),
+                    "stock_state": stock,
+                }
+            )
+        # فقط وقتی VLM محصول جدید واقعی کشف کرده (دارای قیمت یا تعدادی بیش از آفلاین بدون تکرار جنریک) اضافه کن
+        for vi, v in enumerate(v_norm):
+            if vi in used_v:
+                continue
+            if _is_generic_or_redundant_vlm_item(v, merged):
+                continue
+            if v.get("price_toman") or len(v_norm) > len(o_norm):
+                merged.append(v)
+        return merged
+
+    if len(v_norm) >= 2:
+        deduped: list[dict[str, Any]] = []
+        seen_sigs: set[tuple[str, str, tuple[str, ...]]] = set()
+        for v in v_norm:
+            sig = (
+                "".join(_fold_fa(str(v.get("product_name") or "")).split()),
+                "".join(_fold_fa(str(v.get("brand") or "")).split()),
+                tuple(sorted(str(x) for x in (v.get("shades") or []))),
+            )
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                deduped.append(v)
+        return deduped
+    return []
+
+
 def hybrid_fuse_dict(
     caption: str,
     offline_pred: dict[str, Any],
@@ -1681,17 +1979,35 @@ def hybrid_fuse_dict(
     v_name_clean = " ".join(str(vlm_pred.get("product_name") or "").split()).strip()
     if _fold_fa(v_name_clean) in _PLACEHOLDER_NAMES:
         v_name_clean = ""
+
+    def _item_has_spec(item: dict[str, Any]) -> bool:
+        nm = " ".join(str(item.get("name_fa") or item.get("product_name") or "").split()).strip()
+        if _fold_fa(nm) in _PLACEHOLDER_NAMES:
+            nm = ""
+        return bool(
+            _clean_vlm_brand(item.get("brand"))
+            or item.get("price_toman")
+            or (nm and (find_product_name(nm) is not None or re.search(r"[A-Za-z0-9]{2,}", nm)))
+        )
+
     vlm_has_spec = bool(
-        v_prods_real
-        or v_brand_clean
-        or find_product_name(v_name_clean) is not None
-        or re.search(r"[A-Za-z0-9]{2,}", v_name_clean)
+        v_brand_clean
+        or any(_item_has_spec(p) for p in v_prods_real)
+        or (
+            v_name_clean
+            and (
+                find_product_name(v_name_clean) is not None
+                or re.search(r"[A-Za-z0-9]{2,}", v_name_clean)
+            )
+        )
     )
     vlm_term_cat = find_product_category(v_name_clean) if v_name_clean else None
     v_prod_cats = [str(p["category"]) for p in v_prods_real if p.get("category")]
     v_dom_cat = Counter(v_prod_cats).most_common(1)[0][0] if v_prod_cats else None
     has_vlm_multimodal_slide = bool(
-        len(v_prods_real) >= 2 and vlm_pred.get("price_toman") and not (o_price and o_conf >= 0.8)
+        len(v_prods_real) >= 2
+        and (vlm_pred.get("price_toman") or any(p.get("price_toman") for p in v_prods_real))
+        and not (o_price and o_conf >= 0.8)
     )
     has_vlm_multimodal = bool(has_vlm_multimodal_slide and v_dom_cat == vlm_pred.get("category"))
     category = choose_hybrid_category(
@@ -1707,10 +2023,22 @@ def hybrid_fuse_dict(
     )
     fused_brand = choose_hybrid_brand(vlm_pred.get("brand"), offline_pred.get("brand"))
     fused_colors = list(
-        dict.fromkeys([*(vlm_pred.get("colors") or []), *(offline_pred.get("colors") or [])])
+        dict.fromkeys(
+            [
+                *(vlm_pred.get("colors") or []),
+                *(c for p in v_prods_real for c in (p.get("colors") or [])),
+                *(offline_pred.get("colors") or []),
+            ]
+        )
     )
     fused_shades = list(
-        dict.fromkeys([*(vlm_pred.get("shades") or []), *(offline_pred.get("shades") or [])])
+        dict.fromkeys(
+            [
+                *(vlm_pred.get("shades") or []),
+                *(s for p in v_prods_real for s in (p.get("shades") or [])),
+                *(offline_pred.get("shades") or []),
+            ]
+        )
     )
     raw_fused_name = prefer_product_name(
         vlm_pred.get("product_name"),
@@ -1718,6 +2046,13 @@ def hybrid_fuse_dict(
         caption,
         final_category=category,
         has_vlm_multimodal=has_vlm_multimodal_slide,
+    )
+    fused_products = hybrid_fuse_products(
+        offline_pred.get("products") or [],
+        v_prods_real,
+        top_category=category,
+        top_brand=fused_brand,
+        has_vlm_multimodal_slide=has_vlm_multimodal_slide,
     )
     return {
         "id": vlm_pred.get("id") or offline_pred.get("id"),
@@ -1734,21 +2069,19 @@ def hybrid_fuse_dict(
         "colors": fused_colors,
         "shades": fused_shades,
         "sizes": list(
-            dict.fromkeys([*(vlm_pred.get("sizes") or []), *(offline_pred.get("sizes") or [])])
+            dict.fromkeys(
+                [
+                    *(vlm_pred.get("sizes") or []),
+                    *(sz for p in v_prods_real for sz in (p.get("sizes") or [])),
+                    *(offline_pred.get("sizes") or []),
+                ]
+            )
         ),
         "stock_state": stock,
         "confidence": max(float(vlm_pred.get("confidence") or 0.0), o_conf),
         "method": "hybrid",
         "abstained": False,
-        "products": [
-            {
-                **p,
-                "brand": canonical_brand(p.get("brand")) or p.get("brand"),
-            }
-            for p in v_prods_real
-        ]
-        if v_prods_real
-        else (offline_pred.get("products") or []),
+        "products": fused_products,
     }
 
 
@@ -1882,7 +2215,12 @@ def is_non_product_post(caption: str | None, *, has_price: bool = False) -> bool
         if re.search(r"پوست\s+این\s+دخترا|عشق\s*ابدی", folded):
             return True
         bc, bspec = count_category_signals(body)
-        if bspec == 0 and bc.get("makeup", 0) >= 1 and bc.get("skincare", 0) >= 1:
+        if (
+            bspec == 0
+            and bc.get("makeup", 0) >= 1
+            and bc.get("skincare", 0) >= 1
+            and _STORE_INTRO_CUE_RE.search(body_folded)
+        ):
             return True
         if re.search(
             r"(?:مجموعه[‌ ]?ای\s*از\s*محصولات|انواع\s*محصولات|از\s*صفر\s*تا\s*صد|لازم\s*نیست\s*راهی)",

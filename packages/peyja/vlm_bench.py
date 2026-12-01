@@ -91,22 +91,33 @@ def _to_pred(sample_id: str, r: SafeProductExtraction) -> dict[str, Any]:
     derived_brand = canonical_brand(derived_brand) or derived_brand
     first_prod_name = next((p.name_fa for p in r.products if p.name_fa), None)
     derived_name = r.product_name or (first_prod_name if r.products else None) or r.title_fa
+    derived_price = r.price_toman
+    if derived_price is None and r.products:
+        derived_price = next((p.price_toman for p in r.products if p.price_toman is not None), None)
+    derived_old_price = r.old_price_toman
+    if derived_old_price is None and r.products:
+        derived_old_price = next(
+            (p.old_price_toman for p in r.products if p.old_price_toman is not None), None
+        )
 
-    sizes = list(r.sizes)
-    if r.volume_ml is not None:
-        v_str = str(int(r.volume_ml)) if float(r.volume_ml).is_integer() else str(r.volume_ml)
-        if v_str not in sizes:
-            sizes.append(v_str)
+    colors = list(dict.fromkeys([*r.colors, *(c for p in r.products for c in (p.colors or []))]))
+    shades = list(dict.fromkeys([*r.shades, *(s for p in r.products for s in (p.shades or []))]))
+    sizes = list(dict.fromkeys([*r.sizes, *(sz for p in r.products for sz in (p.sizes or []))]))
+    for vol in [r.volume_ml, *(p.volume_ml for p in r.products)]:
+        if vol is not None:
+            v_str = str(int(vol)) if float(vol).is_integer() else str(vol)
+            if v_str not in sizes:
+                sizes.append(v_str)
 
     return {
         "id": sample_id,
-        "price_toman": r.price_toman,
-        "old_price_toman": r.old_price_toman,
+        "price_toman": derived_price,
+        "old_price_toman": derived_old_price,
         "category": derived_cat,
         "product_name": derived_name,
         "brand": derived_brand,
-        "colors": r.colors,
-        "shades": r.shades,
+        "colors": colors,
+        "shades": shades,
         "sizes": sizes,
         "stock_state": r.stock_state,
         "confidence": r.confidence,
@@ -128,7 +139,7 @@ def _to_pred(sample_id: str, r: SafeProductExtraction) -> dict[str, Any]:
     }
 
 
-def _sample_image_paths(sample: dict[str, Any], *, max_images: int = 8) -> list[Path]:
+def _sample_image_paths(sample: dict[str, Any], *, max_images: int = 16) -> list[Path]:
     """جمع‌آوری همه‌ی اسلایدهای کاروسل، فریم‌های کلیدی ویدیو و تصویر کاور بدون تکرار."""
     raw_list: list[Any] = []
     for key in ("image_paths", "keyframes", "image_path"):
@@ -156,9 +167,27 @@ def _sample_image_paths(sample: dict[str, Any], *, max_images: int = 8) -> list[
         return out
     if max_images <= 1:
         return out[:max_images]
-    # نمونه‌برداری متوازن از ابتدا تا انتها تا اسلایدهای پایانی آلبوم‌های بزرگ (مثل ۱۲ اسلایده) از دست نروند
+    # نمونه‌برداری متوازن از ابتدا تا انتها تا اسلایدهای پایانی آلبوم‌های بزرگ از دست نروند
     idxs = sorted({round(i * (len(out) - 1) / (max_images - 1)) for i in range(max_images)})
     return [out[i] for i in idxs]
+
+
+def _count_expected_and_found_images(sample: dict[str, Any]) -> tuple[int, int]:
+    """تعداد مسیرهای تصویر اشاره‌شده در نمونه در برابر تعداد فایل‌های واقعی موجود روی دیسک."""
+    raw_refs: list[str] = []
+    seen_refs: set[str] = set()
+    for key in ("image_paths", "keyframes", "image_path"):
+        val = sample.get(key)
+        if not val:
+            continue
+        items = [val] if isinstance(val, (str, Path)) else list(val)
+        for it in items:
+            s = str(it or "").strip()
+            if s and s not in seen_refs:
+                seen_refs.add(s)
+                raw_refs.append(s)
+    found = sum(1 for s in raw_refs if Path(s).is_file())
+    return len(raw_refs), found
 
 
 def _encode_image_for_vlm(img: Path, max_edge_px: int = 1024) -> tuple[str, str]:
@@ -213,9 +242,10 @@ async def vlm_extract_detailed(
     )
     user_content: str | list[dict[str, Any]] = user_prompt
     if image_paths:
+        edge_px = 896 if len(image_paths) > 8 else 1024
         parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
         for img in image_paths:
-            mime, b64 = _encode_image_for_vlm(img)
+            mime, b64 = _encode_image_for_vlm(img, max_edge_px=edge_px)
             parts.append(
                 {"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64}"}}
             )
@@ -396,6 +426,29 @@ def _head_to_head(
     return {"vlm_wins": vlm_wins, "offline_wins": offline_wins, "both_wrong": both_wrong}
 
 
+def _multi_product_stats(sample: dict[str, Any], pred: dict[str, Any]) -> tuple[int, int, int]:
+    """بررسی دقیقِ تعداد تطابقِ محصولاتِ چندمحصوله (`matched_gold, total_gold, total_pred`)."""
+    from peyja.evals import _product_match
+
+    g_prods = sample.get("products") or []
+    p_prods = pred.get("products") or []
+    if not g_prods:
+        return 0, 0, len(p_prods)
+    distinct_brands = {str(g.get("brand") or "").strip().lower() for g in g_prods if g.get("brand")}
+    same_brand_pack = len(distinct_brands) <= 1 and len(g_prods) >= 2
+    used_p: set[int] = set()
+    found = 0
+    for g in g_prods:
+        for pi, p in enumerate(p_prods):
+            if pi in used_p:
+                continue
+            if _product_match(g, p, strict_multi=same_brand_pack):
+                found += 1
+                used_p.add(pi)
+                break
+    return found, len(g_prods), len(p_prods)
+
+
 def _hybrid_regressions(
     todo: list[dict[str, Any]],
     hybrid_preds: dict[str, dict[str, Any]],
@@ -424,6 +477,13 @@ def _hybrid_regressions(
             g_b = {"name": None, "brand": s["brand"]}
             if _product_match(g_b, op) and not _product_match(g_b, hp):
                 reasons.append(f"brand:{op.get('brand')}->{hp.get('brand')}")
+        if s.get("products"):
+            o_found, _g_tot, o_tot = _multi_product_stats(s, op)
+            h_found, _g_tot2, h_tot = _multi_product_stats(s, hp)
+            if h_found < o_found:
+                reasons.append(f"products_recall:{o_found}->{h_found}")
+            elif o_found > 0 and h_found == o_found and h_tot > o_tot:
+                reasons.append(f"products_precision:{o_found}/{o_tot}->{h_found}/{h_tot}")
         if reasons:
             regs.append({"id": sid, "reasons": reasons})
     return regs
@@ -463,6 +523,19 @@ async def run_vlm_benchmark(
     sem = asyncio.Semaphore(max(1, concurrency))
     lock = asyncio.Lock()
 
+    samples_expecting_images = 0
+    samples_with_images_attached = 0
+    images_referenced_total = 0
+    images_attached_total = 0
+    for s in todo:
+        exp_n, fnd_n = _count_expected_and_found_images(s)
+        if exp_n > 0:
+            samples_expecting_images += 1
+            images_referenced_total += exp_n
+            if fnd_n > 0:
+                samples_with_images_attached += 1
+                images_attached_total += len(_sample_image_paths(s))
+
     def _flush_cache() -> None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(
@@ -474,11 +547,12 @@ async def run_vlm_benchmark(
         sid = str(sample.get("id"))
         if sid in cache:
             return
+        imgs = _sample_image_paths(sample)
         async with sem:
             outcome = await vlm_extract_detailed(
                 provider,
                 sample.get("caption") or "",
-                image_paths=_sample_image_paths(sample),
+                image_paths=imgs,
                 video_transcript=sample.get("video_transcript"),
             )
         if outcome.status == "failed" or outcome.extraction is None:
@@ -490,12 +564,14 @@ async def run_vlm_benchmark(
                 "latency_ms": outcome.latency_ms,
                 "attempts": outcome.attempts,
                 "had_thinking": outcome.had_thinking,
+                "images_attached": len(imgs),
             }
         else:
             entry = _to_pred(sid, outcome.extraction)
             entry["latency_ms"] = outcome.latency_ms
             entry["attempts"] = outcome.attempts
             entry["had_thinking"] = outcome.had_thinking
+            entry["images_attached"] = len(imgs)
             if outcome.prompt_tokens is not None:
                 entry["prompt_tokens"] = outcome.prompt_tokens
             if outcome.completion_tokens is not None:
@@ -544,6 +620,15 @@ async def run_vlm_benchmark(
     prompt_toks = sum(int(e.get("prompt_tokens") or 0) for e in todo_entries)
     comp_toks = sum(int(e.get("completion_tokens") or 0) for e in todo_entries)
     think_calls = sum(1 for e in todo_entries if e.get("had_thinking"))
+    images_missing_total = max(0, images_referenced_total - images_attached_total)
+    mm_warning = None
+    if samples_expecting_images > 0 and samples_with_images_attached == 0:
+        mm_warning = (
+            f"هشدار چندوجهی: هیچ‌یک از {images_referenced_total} فایل تصویر روی دیسک یافت نشد؛ "
+            "این اجرا فقط روی متن (بدون تصویر) انجام شده است!"
+        )
+    elif images_missing_total > 0:
+        mm_warning = f"هشدار چندوجهی: {images_missing_total} از {images_referenced_total} فایل تصویر روی دیسک یافت نشد."
 
     telemetry = {
         "total_s": round(time.perf_counter() - t_bench, 2),
@@ -553,6 +638,14 @@ async def run_vlm_benchmark(
         "prompt_tokens": prompt_toks or None,
         "completion_tokens": comp_toks or None,
         "thinking_calls": think_calls,
+    }
+    multimodal = {
+        "samples_expecting_images": samples_expecting_images,
+        "samples_with_images_attached": samples_with_images_attached,
+        "images_referenced": images_referenced_total,
+        "images_attached": images_attached_total,
+        "images_missing": images_missing_total,
+        "warning": mm_warning,
     }
     diffs = _head_to_head(todo, eval_preds, offline_preds)
     hyb_regs = _hybrid_regressions(todo, hybrid_preds, offline_preds)
@@ -567,6 +660,7 @@ async def run_vlm_benchmark(
         "coverage": round(len(valid_entries) / total, 4) if total else 0.0,
         "health": health,
         "telemetry": telemetry,
+        "multimodal": multimodal,
         "vlm_score": full_score,
         "vlm_valid_only_score": valid_score,
         "comparison": {"offline": offline_score, "hybrid": hybrid_score},
@@ -581,6 +675,8 @@ async def run_vlm_benchmark(
         "report_path": str(target_report),
     }
     _write_report_md(report, diffs, failed_entries, target_report)
+    if report_path is None and out_path.name != "vlm-predictions.json":
+        _write_report_md(report, diffs, failed_entries, out_path.with_suffix(".md"))
     return report
 
 
@@ -595,6 +691,7 @@ def _write_report_md(
     o = comp.get("offline") or {}
     h = comp.get("hybrid") or {}
     t = report.get("telemetry") or {}
+    mm = report.get("multimodal") or {}
     health = report.get("health") or {}
     models = ", ".join(health.get("models") or []) or "—"
 
@@ -608,6 +705,13 @@ def _write_report_md(
         f"- تأخیر: p50={t.get('p50_ms') or '—'}ms · p95={t.get('p95_ms') or '—'}ms · "
         f"کل اجرا={t.get('total_s') or '—'}s · فراخوانیِ با `<think>`: {t.get('thinking_calls', 0)}",
     ]
+    if mm.get("samples_expecting_images"):
+        lines.append(
+            f"- پوشش چندوجهی (تصویر): {mm.get('samples_with_images_attached', 0)}/{mm.get('samples_expecting_images')} "
+            f"نمونه ({mm.get('images_attached', 0)}/{mm.get('images_referenced', 0)} فایل پیوست شد)"
+        )
+    if mm.get("warning"):
+        lines.append(f"- ⚠️ **{mm['warning']}**")
     if t.get("prompt_tokens") or t.get("completion_tokens"):
         lines.append(
             f"- مصرف توکن: ورودی={t.get('prompt_tokens')} · خروجی={t.get('completion_tokens')}"

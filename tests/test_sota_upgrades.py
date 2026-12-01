@@ -193,10 +193,10 @@ def test_production_pipeline_multislide_fewshot_and_dual_consensus(tmp_path: Pat
             s.add(raw)
             await s.flush()
 
-            # ۱۰ اسلاید واقعی کاروسل ← پایپ‌لاین باید دقیقاً ۸ اسلاید نمونه‌برداری کند
-            for idx in range(10):
+            # ۱۸ اسلاید واقعی کاروسل ← پایپ‌لاین تا سقف ۱۶ اسلاید را یکنواخت نمونه‌برداری می‌کند (پشتیبانی کامل از آلبوم‌های ۱۲+ اسلایده)
+            for idx in range(18):
                 p = tmp_path / f"sl_{idx}.jpg"
-                Image.new("RGB", (600, 600), color=(idx * 20, 40, 90)).save(p, format="JPEG")
+                Image.new("RGB", (600, 600), color=(idx * 12, 40, 90)).save(p, format="JPEG")
                 s.add(
                     MediaFile(
                         raw_item_id=raw.id,
@@ -217,7 +217,7 @@ def test_production_pipeline_multislide_fewshot_and_dual_consensus(tmp_path: Pat
             assert isinstance(parts, list)
             img_parts = [pt for pt in parts if pt.get("type") == "image_url"]
             txt_part = parts[0]["text"]
-            assert len(img_parts) == 8
+            assert len(img_parts) == 16
             assert "تینت لب کاتینکا" in txt_part
             assert "رمز مخفی تست" not in txt_part
 

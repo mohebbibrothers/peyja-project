@@ -1,6 +1,6 @@
 # 📊 گزارش وضعیت پروژه «پیجا» + نقشه‌ی راه گام‌به‌گام
 
-**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.6-sota` — جهش زندهٔ `Qwen-VL-30B` روی cPanel (**`100%` دقت قیمت**, **`92.86%` نام**, **`86.6%` دسته**, **`100%` هیبرید روی قیمت/ویژگی/یادآوری/برند**) + **حذف ۳ افت نهایی هیبرید (`gold-018`/`080`/`092`) + محافظت چنداسلایده (`gold-078`/`085`) + رفع باگ `Crawler.crawl_page` (تمایز Graph ID رسمی از Data API `pk` + `get_media_by_username`) + کالبدشکافی `data.result` وب‌هوک `#42`** با **۲۰۱ تست سبز (۷۸٫۴۵٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۴»)
+**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.7-sota` — تحلیل کامل لاگ‌های زندهٔ `0430a24` روی cPanel + **تضمین ادغام چندمحصوله‌ایِ بدون افت (`hybrid_fuse_products`، حفظ کامل `32/32` یادآوری و دقت روی `samples.json` و `batch2`) + تشخیص ریشه‌ای نبود `data/media/` روی cPanel (`samples_with_images_attached` + هشدار صریح چندوجهی + رفع برش ۸←۱۶ اسلاید در کاروسل `gold-085`) + حفظ `0` واقعی در `BoxApiDataProvider` + تفکیک DM از `action_error` + صعود `dev (n=97)` به `100.0%` (`0` خطا در شبیه‌سازی کامل و `0` رگرسیون هیبرید)** با **۲۰۲ تست سبز (۷۸٫۵۴٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش «گزارش جلسه — دور ۱۵»)
 
 ---
 
@@ -382,6 +382,25 @@ python -m apps.cli.main doctor
      - رفع باگِ جداسازی پیشوند برندهای دوکلمه‌ای در `find_latin_series` با `_is_known_brand_phrase` (`Sardel Paris SPF 50+` دیگر `"Paris SPF"` نشت نمی‌دهد و `VERSACE DYLAN BLUE` همچنان `DYLAN BLUE` می‌ماند).
      - حفاظتِ `prefer_product_name` در برابر جمع محاوره‌ای/نبود فاصله (`اسپریای داو` → `اسپری`، `ضدآفتاب` → `ضد افتاب`) و در عین حال حفظ نام بصری اسلایدهای چندمحصوله (`gold-078` «ژل ابرو» به‌جای کلمهٔ «ادکلن» در کپشن معرفی، `gold-085` «سرم ضد جوش» به‌جای «عطر»).
      - رد قاطع مسابقات بدون قیمت حتی با ذکر نام برند در `choose_hybrid_category` (`gold-092` رمز آدرا → `None`)، و ارتقای شفافیت قواعد `VLM_SYSTEM_PROMPT` برای ریلزهای فروشگاهی و ابزار مو (`اتو مو / اتو موسافرتی`).
+
+---
+
+## گزارش جلسه — دور ۱۵ (`v0.9.7-sota`: کالبدشکافی لاگ‌های زندهٔ `0430a24`، چندوجهی بدون افت و ادغام چندمحصوله‌ای)
+
+- **تحلیل ریشه‌ای لاگ‌های زندهٔ cPanel روی `0430a24` (`cpanel-sync`, `rehydrate-official`, `samples.json`, `batch2-multimodal-gold.json`):**
+  1. **`batch2-multimodal-gold.json` روی cPanel کاملاً بدون تصویر اجرا شده بود (`prompt_tokens=270483` معادل دقیق بنچمارک متنی `7657` توکن/نمونه):** چون `data/` در `.gitignore` قرار دارد (و مخزن عمومی است و نباید تصاویر اسکرپ‌شده وارد git شوند)، پوشهٔ `data/media/` روی cPanel وجود نداشت و `_sample_image_paths` به‌طور خاموش `[]` برمی‌گرداند؛ علاوه‌بر این، سقف قبلی `max_images=8` روی کاروسل ۱۲اسلایدهٔ `gold-085` باعث ازدست‌رفتن ۴ اسلاید می‌شد.
+  2. **افت لایهٔ هیبرید روی پست‌های چندمحصوله (`94%/88%` هیبرید vs `100%/100%` آفلاین):** در `hybrid_fuse_dict` و `process_raw_item` کافی بود VLM فقط ۱ آیتم جنریک برگرداند تا تمام فهرست دقیق آفلاین (مثلاً `32/32` آیتم روی `samples.json` و `gold-087`/`088`/`093`/`095`) بازنویسی شود؛ و `_hybrid_regressions` قبلاً افت `products_recall`/`products_precision` را گزارش نمی‌کرد.
+  3. **خطای باقیماندهٔ `gold-055` + محافظِ `gold-022`/`073`/`083`:** `body_is_balanced_mixed` و `is_non_product_post` تنها بر اساس تعادل بدنه بدون بررسی نشانه‌های معرفی پیج یا تعادل کل کپشن عمل می‌کردند و ریلز تعاملی `gold-055` را حذف می‌کردند؛ از سوی دیگر در `hybrid_fuse_dict` آیتم placeholder مثل `{"name_fa": "محصول"}` باعث دورزدن سپر `1-1-1` در `gold-022` می‌شد.
+  4. **۳ باگ واقعی مشاهده‌پذیری و داده از خروجی زندهٔ `@mmohebbi111`:**
+     - صفحهٔ `@mmohebbi111` روی اینستاگرام واقعاً `0` پست دارد (`data.result={'data': [], 'paging': None}`, `follower_count=14`), اما `BoxApiDataProvider` با عملگر `or` مقدار `media_count=0` را به `None` تبدیل می‌کرد.
+     - `_summarize_webhook_payload` روی وب‌هوک‌های `messaging` (`#47`) و `message_echoes` (`#49`) فیلد دیکشنری `data.message` را به‌عنوان `action_error` چاپ می‌کرد.
+     - دستور `build` کل جدول `Product` را به‌جای فیلترکردن `Product.page_id == target_page.id` خروجی می‌داد و `_seller_report` کلید منسوخ `low_confidence` را می‌خواند.
+
+- **اصلاحات مهندسی (همگی با تست اختصاصی و بدون هیچ دست‌زدن به `Batch-3`/`Batch-4` — `۲۰۲` تست سبز، `۷۸٫۵۴٪` پوشش، `۰` خطای `ruff`/`mypy`):**
+  1. **محور چندمحصوله (`packages/peyja/extract/pipeline.py` & `vlm_bench.py`):** پیاده‌سازی `hybrid_fuse_products` (حفظ ستون فقرات قطعی آفلاین و غنی‌سازی ویژگی/قیمت از VLM، جایگزینی هوشمند در کاروسل بصری چندرسانه‌ای بدون قیمت متنی، فیلتر تکرار جنریک)، همگام‌سازی کامل با `process_raw_item`, و افزودن ردیابی افت `products_recall`/`products_precision` در `_hybrid_regressions` و `_to_pred`.
+  2. **محور چندوجهی و تله‌متری تصاویر (`pipeline.py`, `vlm_bench.py`, `apps/cli/main.py`):** افزایش سقف نمونه‌برداری اسلایدها از `8` به `16` با رزولوشن تطبیقی `896px` برای >۸ اسلاید، ثبت آمار `samples_expecting_images` / `samples_with_images_attached` / `images_missing` + چاپ `warning` صریح هنگام نبود `data/media/` روی سرور، و ساخت بستهٔ gitignored فقط برای `dev` (`out/peyja-gold-dev-media.tar.gz`, `72` فایل، `11.12 MB`).
+  3. **رفع ۱۰۰٪ `samples.json` (`97/97`) و محافظت غیرمحصولی (`pipeline.py`):** افزودن `_STORE_INTRO_CUE_RE` به `body_is_balanced_mixed` و `is_non_product_post` (نجات `gold-055` با حفظ `None` برای `gold-019`/`069`/`073`/`083`) و سخت‌گیرکردن `vlm_has_spec` در برابر `{"name_fa": "محصول"}` (`gold-022` → `None`).
+  4. **اصلاحات مشاهده‌پذیری تولید (`boxapi_data.py`, `apps/cli/main.py`):** افزودن `_pick_int` برای حفظ `0` واقعی، جداسازی امن `dm_has_text`/`dm_is_echo` از `action_error`, افزودن `diagnosis_fa` در `rehydrate-official`, افزودن `--max-media` و اسکوپ `Product.page_id` در `build`, و اصلاح `human_review` در `_seller_report`.
 
 ---
 

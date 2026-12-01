@@ -1584,3 +1584,220 @@ def test_hybrid_fusion_zero_regression_multimodal_and_webhook_forensics(
     get_settings.cache_clear()
     db_mod._engine = None
     db_mod._session_factory = None
+
+
+def test_round15_multiproduct_fusion_zero_count_and_multimodal_observability(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """تضمین حفظ صفرِ واقعی، خلاصه بدون خطای DM، ادغام چندمحصوله‌ی بدون افت و تله‌متری تصاویر مفقود."""
+    from apps.cli.main import _summarize_webhook_payload
+    from peyja.extract.pipeline import ExtractionPipeline, hybrid_fuse_dict, hybrid_fuse_products
+    from peyja.provider.boxapi_data import BoxApiDataProvider
+    from peyja.vlm_bench import _hybrid_regressions, _sample_image_paths, run_vlm_benchmark
+
+    # ۱) حفظ صفرِ واقعی (`0` ≠ `None`) در BoxApiDataProvider
+    class _ZeroCountDataProv(BoxApiDataProvider):
+        async def _call(self, category: str, action: str, params: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "status": "done",
+                "response": {
+                    "body": {
+                        "data": {
+                            "user": {
+                                "pk": "29615752605",
+                                "username": "mmohebbi111",
+                                "is_private": False,
+                                "edge_followed_by": {"count": 0},
+                                "edge_follow": {"count": 0},
+                                "edge_owner_to_timeline_media": {"count": 0},
+                            }
+                        }
+                    }
+                },
+            }
+
+    async def _check_zero_profile() -> None:
+        p = _ZeroCountDataProv(token="t")
+        try:
+            prof = await p.get_user_by_username("mmohebbi111")
+            assert prof.media_count == 0
+            assert prof.follower_count == 0
+            assert prof.following_count == 0
+        finally:
+            await p.aclose()
+
+    asyncio.run(_check_zero_profile())
+
+    # ۲) پیام ورودی DM در _summarize_webhook_payload نباید در action_error بیفتد
+    dm_sum = _summarize_webhook_payload(
+        {
+            "event_type": "messaging",
+            "data": {"message": {"mid": "m1", "text": "سلام قیمت"}, "sender": {"id": "1"}},
+        }
+    )
+    assert dm_sum["action_error"] is None
+    assert dm_sum["dm_has_text"] is True
+    assert dm_sum["dm_is_echo"] is False
+
+    # ۳) تشخیص صحیح ریلز مراقبت/آرایشی (`gold-055`) در برابر معرفی پیج (`gold-019` / `gold-083`)
+    sig_reel = ExtractionPipeline.extract_signals_fa(
+        "✨ اگه عاشق اسکین‌کر و آرایش باشی، مغزت دقیقاً همین شکلیه! 🤍😂\n"
+        "کدوم محصول رو همیشه باید توی کیف یا روتینت داشته باشی؟\n"
+        "#لوازم_آرایشی #لوازم_بهداشتی #ریلز #آرایش #ترند"
+    )
+    assert sig_reel["category"] == "makeup"
+    assert (
+        ExtractionPipeline.extract_signals_fa(
+            "این فقط بخشی از محصولات پیجمه👌 دنبال محصولات آرایشی و پوستی اصل هستی سر به پیجم بزن #آرایش"
+        )["category"]
+        is None
+    )
+
+    # ۴) hybrid_fuse_products: اگر VLM فقط ۱ آیتم جنریک برگرداند، هرگز ۴ عطر کالکشن آفلاین را نمی‌سوزاند
+    coll_cap = (
+        "ANTEROS | ECLIPSE COLLECTION\n"
+        "SHADOWEN | مردانه\nتیره و چوبی\n\n"
+        "OBSIDIAN | مردانه\nعود و وانیل\n\n"
+        "UMBRALIS | زنانه\nرز و یاس\n\n"
+        "ONYX ARC | زنانه\nعسل و کارامل"
+    )
+    off_coll = {
+        **ExtractionPipeline.extract_signals_fa(coll_cap),
+        "products": ExtractionPipeline.extract_multi_fa(coll_cap),
+    }
+    assert len(off_coll["products"]) == 4
+    fused_coll = hybrid_fuse_dict(
+        coll_cap,
+        off_coll,
+        {
+            "id": "g88",
+            "category": "perfume",
+            "brand": "آنتروس",
+            "product_name": "عطر",
+            "abstained": False,
+            "products": [{"name_fa": "عطر آنتروس", "category": "perfume", "brand": "آنتروس"}],
+        },
+    )
+    assert len(fused_coll["products"]) == 4
+
+    # ۵) _hybrid_regressions باید افت recall چندمحصوله را بدون رحم گزارش کند
+    gold_sample = {
+        "id": "g88",
+        "caption": coll_cap,
+        "category": "perfume",
+        "products": [
+            {"name": "عطر SHADOWEN", "brand": "آنتروس"},
+            {"name": "عطر OBSIDIAN", "brand": "آنتروس"},
+            {"name": "عطر UMBRALIS", "brand": "آنتروس"},
+            {"name": "عطر ONYX ARC", "brand": "آنتروس"},
+        ],
+    }
+    regs_caught = _hybrid_regressions(
+        [gold_sample],
+        {"g88": {**off_coll, "products": off_coll["products"][:1]}},
+        {"g88": off_coll},
+    )
+    assert regs_caught and "products_recall:4->1" in regs_caught[0]["reasons"]
+    assert _hybrid_regressions([gold_sample], {"g88": fused_coll}, {"g88": off_coll}) == []
+
+    # ۶) اسلایدهای کاروسل ۱۲تایی در _sample_image_paths دیگر به ۸ بریده نمی‌شوند + هشدار فایل مفقود
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    slides = []
+    for idx in range(12):
+        p = img_dir / f"s{idx}.jpg"
+        p.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 64)
+        slides.append(str(p))
+    assert len(_sample_image_paths({"image_paths": slides})) == 12
+
+    fused_mm = hybrid_fuse_products(
+        [{"product_name": "ادکلن", "category": "perfume"}],
+        [
+            {"name_fa": "ژل ابرو", "category": "makeup", "brand": "پیپا", "price_toman": 2520000},
+            {"name_fa": "ریمل", "category": "makeup", "brand": "پیپا", "price_toman": 2310000},
+        ],
+        top_category="makeup",
+        top_brand="پیپا",
+        has_vlm_multimodal_slide=True,
+    )
+    assert len(fused_mm) == 2 and fused_mm[0]["product_name"] == "ژل ابرو"
+
+    class _NoImgProv:
+        async def health(self) -> dict[str, Any]:
+            return {"ok": True, "models": ["Qwen-VL-30B"]}
+
+        async def chat_detailed(self, messages: list[dict[str, Any]], temperature: float = 0):
+            from peyja.provider.llm import ChatResult
+
+            return ChatResult(
+                content=json.dumps(
+                    {
+                        "extraction_successful": True,
+                        "category": "makeup",
+                        "product_name": "رژ لب",
+                        "price_toman": 300000,
+                        "confidence": 0.9,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+    rep = asyncio.run(
+        run_vlm_benchmark(
+            [
+                {
+                    "id": "m-miss",
+                    "caption": "رژ لب ۳۰۰ تومن #رژلب",
+                    "image_path": str(tmp_path / "missing_slide.jpg"),
+                    "category": "makeup",
+                    "price_toman": 300000,
+                }
+            ],
+            tmp_path / "out_mm.json",
+            _NoImgProv(),
+            fresh=True,
+        )
+    )
+    assert rep["multimodal"]["images_missing"] == 1
+    assert rep["multimodal"]["warning"]
+    assert (tmp_path / "out_mm.md").is_file()
+
+    # ۷) _to_pred backfill از products + محافظ placeholder در hybrid_fuse_dict
+    from peyja.extract.schema import ProductItem, SafeProductExtraction
+    from peyja.vlm_bench import _to_pred
+
+    ext_nested = SafeProductExtraction(
+        extraction_successful=True,
+        category="makeup",
+        brand="پیپا",
+        products=[
+            ProductItem(
+                name_fa="براش آرایشی",
+                price_toman=290000,
+                colors=["صورتی", "بنفش"],
+                volume_ml=30,
+            )
+        ],
+    )
+    pred_nested = _to_pred("mm-nested", ext_nested)
+    assert pred_nested["price_toman"] == 290000
+    assert pred_nested["colors"] == ["صورتی", "بنفش"]
+    assert "30" in pred_nested["sizes"]
+
+    joke_cap = (
+        "شمام اینجورین مگ نه؟!😂\nهمه محصولات موجود\n#محصولات_آرایشی #روتین_پوستی #لوازم_بهداشتی"
+    )
+    assert (
+        hybrid_fuse_dict(
+            joke_cap,
+            ExtractionPipeline.extract_signals_fa(joke_cap),
+            {
+                "id": "g22",
+                "abstained": False,
+                "category": "makeup",
+                "product_name": "لوازم آرایشی",
+                "products": [{"name_fa": "محصول", "category": "makeup"}],
+            },
+        )["category"]
+        is None
+    )

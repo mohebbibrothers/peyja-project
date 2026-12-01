@@ -17,6 +17,14 @@ from peyja.config import get_settings
 from peyja.provider.base import IgComment, IgMedia, IgProfile
 
 
+def _pick_int(*vals: Any) -> int | None:
+    """بازگرداندن اولین مقدار صحیح غیر-None با حفظ صفرِ واقعی (`0` ≠ `None`)."""
+    for v in vals:
+        if v is not None:
+            return int(v)
+    return None
+
+
 class TransientApiError(Exception):
     """خطای گذرا (۵xx / timeout) — قابل retry."""
 
@@ -129,11 +137,18 @@ class BoxApiDataProvider:
             username=u.get("username", username),
             full_name=u.get("full_name"),
             biography=u.get("biography"),
-            follower_count=(u.get("edge_followed_by") or {}).get("count")
-            or u.get("follower_count"),
-            following_count=(u.get("edge_follow") or {}).get("count") or u.get("following_count"),
-            media_count=(u.get("edge_owner_to_timeline_media") or {}).get("count")
-            or u.get("media_count"),
+            follower_count=_pick_int(
+                (u.get("edge_followed_by") or {}).get("count"),
+                u.get("follower_count"),
+            ),
+            following_count=_pick_int(
+                (u.get("edge_follow") or {}).get("count"),
+                u.get("following_count"),
+            ),
+            media_count=_pick_int(
+                (u.get("edge_owner_to_timeline_media") or {}).get("count"),
+                u.get("media_count"),
+            ),
             is_private=bool(u.get("is_private")),
             is_verified=bool(u.get("is_verified")),
             profile_pic_url=u.get("profile_pic_url_hd") or u.get("profile_pic_url"),
@@ -149,7 +164,18 @@ class BoxApiDataProvider:
             username=u.get("username", ""),
             full_name=u.get("full_name"),
             biography=u.get("biography"),
-            follower_count=(u.get("follower_count") if "follower_count" in u else None),
+            follower_count=_pick_int(
+                (u.get("edge_followed_by") or {}).get("count"),
+                u.get("follower_count"),
+            ),
+            following_count=_pick_int(
+                (u.get("edge_follow") or {}).get("count"),
+                u.get("following_count"),
+            ),
+            media_count=_pick_int(
+                (u.get("edge_owner_to_timeline_media") or {}).get("count"),
+                u.get("media_count"),
+            ),
             is_private=bool(u.get("is_private")),
             is_verified=bool(u.get("is_verified")),
             profile_pic_url=u.get("profile_pic_url"),
