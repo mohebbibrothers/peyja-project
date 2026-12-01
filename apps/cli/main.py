@@ -1212,13 +1212,23 @@ async def _vlm_gold(
     try:
         health = await provider.health()
         if not health.get("ok"):
+            from peyja.provider.llm import _is_private_or_local_url
+
             typer.echo(f"❌ مغزِ هوشمند در دسترس نیست: {health.get('error')}")
-            typer.echo(
-                "راهنمای اتصال (WireGuard):\n"
-                "  ۱) تیک اتصال WireGuard باید در کامپیوتر شما روشن باشد.\n"
-                f"  ۲) آزمون اتصال: curl --noproxy '*' -s {provider._base_url}/models\n"
-                "  ۳) با --base-url / --model می‌توانید آدرس یا نام مدل را عوض کنید."
-            )
+            if _is_private_or_local_url(provider._base_url):
+                typer.echo(
+                    "راهنمای اتصال (WireGuard):\n"
+                    "  ۱) تیک اتصال WireGuard باید در کامپیوتر شما روشن باشد.\n"
+                    f"  ۲) آزمون اتصال: curl --noproxy '*' -s {provider._base_url}/models\n"
+                    "  ۳) با --base-url / --model می‌توانید آدرس یا نام مدل را عوض کنید."
+                )
+            else:
+                typer.echo(
+                    "راهنمای اتصال (سرور HTTPS مدل):\n"
+                    f"  ۱) سلامت تونل/پروکسی بالادستی را بررسی کنید: curl -i --max-time 15 {provider._base_url}/models\n"
+                    "  ۲) اجرای پروب دقیق از همین سرور: bash scripts/peyja.sh vlm-probe --chat-test --vision-test --no-think\n"
+                    "  ۳) در صورت خاموشی موقت پروکسی عمومی، می‌توانید از کامپیوتر متصل به WireGuard با --base-url مستقیم بنچ‌مارک بگیرید."
+                )
             raise typer.Exit(code=1)
 
         models_found = health.get("models") or []
@@ -1851,13 +1861,13 @@ def seller_audit_cmd(
     page_id: int = typer.Option(1, "--page-id", help="شناسه صفحه فروشنده (۰ = خودکار اولین پیج)"),
 ) -> None:
     """گزارش جامع خدمات فروشنده: رادار قیمت بازار + شبیه‌ساز امتیاز آمادگی + بازیابی ۲۴ ساعته."""
-    from sqlalchemy import select
+    from sqlalchemy import func, select
 
     from peyja.analytics.intelligence import benchmark_seller_catalog, detect_sales_recovery
     from peyja.commerce.payments import compute_seller_finance_pnl
     from peyja.commerce.trust import compute_readiness_plan
     from peyja.db import ensure_schema, get_session_factory
-    from peyja.models import Page
+    from peyja.models import MediaFile, Page, Product, RawItem, WebhookEvent
 
     async def _run() -> dict[str, object]:
         await ensure_schema()
@@ -1877,13 +1887,63 @@ def seller_audit_cmd(
                 )
             if pg is not None:
                 eff_id = int(pg.id)
+            elif eff_id <= 0:
+                eff_id = 1
             bench = await benchmark_seller_catalog(s, eff_id)
             plan = await compute_readiness_plan(s, eff_id)
             rec = await detect_sales_recovery(s, page_id=eff_id)
             pnl = await compute_seller_finance_pnl(s, eff_id)
+
+            all_pages = (await s.execute(select(Page).order_by(Page.id.asc()))).scalars().all()
+            raw_cnt = int(
+                (
+                    await s.execute(select(func.count(RawItem.id)).where(RawItem.page_id == eff_id))
+                ).scalar_one()
+                or 0
+            )
+            mf_cnt = int(
+                (
+                    await s.execute(
+                        select(func.count(MediaFile.id))
+                        .join(RawItem, RawItem.id == MediaFile.raw_item_id)
+                        .where(RawItem.page_id == eff_id)
+                    )
+                ).scalar_one()
+                or 0
+            )
+            wh_rows = (
+                (await s.execute(select(WebhookEvent).order_by(WebhookEvent.id.desc()).limit(5)))
+                .scalars()
+                .all()
+            )
             return {
                 "page_id": eff_id,
                 "page_username": pg.username if pg is not None else None,
+                "db_observability": {
+                    "raw_items_count": raw_cnt,
+                    "media_files_count": mf_cnt,
+                    "pages": [
+                        {
+                            "id": p.id,
+                            "username": p.username,
+                            "source": p.source,
+                            "last_synced_at": p.last_synced_at.isoformat()
+                            if p.last_synced_at
+                            else None,
+                        }
+                        for p in all_pages
+                    ],
+                    "recent_webhooks": [
+                        {
+                            "id": w.id,
+                            "event_id": w.event_id,
+                            "event_type": w.event_type,
+                            "received_at": w.received_at.isoformat() if w.received_at else None,
+                            "processed_at": w.processed_at.isoformat() if w.processed_at else None,
+                        }
+                        for w in wh_rows
+                    ],
+                },
                 "readiness_plan": plan,
                 "price_benchmark_summary": bench["summary"],
                 "top_pricing_alerts": bench["items"][:5],
@@ -1893,6 +1953,115 @@ def seller_audit_cmd(
                 },
                 "finance_pnl": pnl,
             }
+
+    _ = Product
+    typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
+
+
+@app.command("rehydrate-official")
+def rehydrate_official_cmd(
+    page_id: int = typer.Option(0, "--page-id", help="شناسه صفحه (۰ = خودکار صفحه رسمی)"),
+) -> None:
+    """بازپخش وب‌هوک‌های action.list_posts ذخیره‌شده + دانلود عکس و بازاستخراج با Qwen-VL."""
+    from sqlalchemy import func, or_, select
+
+    from peyja.db import ensure_schema, get_session_factory
+    from peyja.loop.dispatcher import (
+        hydrate_and_extract_official_page,
+        ingest_official_posts_event,
+    )
+    from peyja.models import MediaFile, Page, Product, RawItem, WebhookEvent
+
+    async def _run() -> dict[str, object]:
+        await ensure_schema()
+        factory = get_session_factory()
+        replayed = 0
+        ingest_archived = 0
+        eff_id = page_id
+        async with factory() as s:
+            wh_rows = (
+                (
+                    await s.execute(
+                        select(WebhookEvent)
+                        .where(
+                            or_(
+                                WebhookEvent.event_type == "action.list_posts",
+                                WebhookEvent.event_id.like("action_list_posts%"),
+                            )
+                        )
+                        .order_by(WebhookEvent.id.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for wh in wh_rows:
+                if isinstance(wh.payload, dict):
+                    res = await ingest_official_posts_event(s, wh.payload)
+                    if res is not None:
+                        replayed += 1
+                        ingest_archived += int(res.get("archived") or 0)
+                        if eff_id <= 0:
+                            eff_id = int(res["page_id"])
+            if eff_id <= 0:
+                pg = (
+                    (
+                        await s.execute(
+                            select(Page)
+                            .where(Page.source == "official")
+                            .order_by(Page.id.asc())
+                            .limit(1)
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if pg is None:
+                    pg = (
+                        (await s.execute(select(Page).order_by(Page.id.asc()).limit(1)))
+                        .scalars()
+                        .first()
+                    )
+                if pg is not None:
+                    eff_id = int(pg.id)
+            await s.commit()
+
+        if eff_id <= 0:
+            return {"ok": False, "error": "هیچ صفحه‌ای در دیتابیس پیدا نشد"}
+        hyd = await hydrate_and_extract_official_page(eff_id)
+        async with factory() as s2:
+            total_products = int(
+                (
+                    await s2.execute(
+                        select(func.count(Product.id)).where(Product.page_id == eff_id)
+                    )
+                ).scalar_one()
+            )
+            raw_cnt = int(
+                (
+                    await s2.execute(
+                        select(func.count(RawItem.id)).where(RawItem.page_id == eff_id)
+                    )
+                ).scalar_one()
+            )
+            mf_cnt = int(
+                (
+                    await s2.execute(
+                        select(func.count(MediaFile.id))
+                        .join(RawItem, RawItem.id == MediaFile.raw_item_id)
+                        .where(RawItem.page_id == eff_id)
+                    )
+                ).scalar_one()
+            )
+        return {
+            "ok": True,
+            "replayed_webhooks": replayed,
+            "ingest_archived_posts": ingest_archived,
+            "raw_items_count": raw_cnt,
+            "media_files_count": mf_cnt,
+            "total_page_products": total_products,
+            **hyd,
+        }
 
     typer.echo(json.dumps(asyncio.run(_run()), ensure_ascii=False, indent=2))
 

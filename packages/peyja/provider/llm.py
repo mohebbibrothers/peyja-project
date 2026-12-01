@@ -227,25 +227,32 @@ class OpenAICompatProvider:
 
     # ── سلامت ────────────────────────────────────────────────────────────
     async def health(self) -> dict[str, Any]:
-        """GET /models — پیش‌آزمونِ سریع (حداکثر ۵ ثانیه) برای doctor و بنچ‌مارک (هرگز exception نمی‌دهد)."""
+        """GET /models — پیش‌آزمونِ سریع (حداکثر ۱۲ ثانیه + ۱ بازتلاش روی timeout) برای doctor و بنچ‌مارک."""
         t0 = time.perf_counter()
-        try:
-            probe_timeout = min(float(self._timeout), 5.0)
-            resp = await self._client.get(
-                f"{self._base_url}/models", headers=self._headers(), timeout=probe_timeout
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            raw_list = data.get("data", []) if isinstance(data, dict) else data
-            ids = [str(m.get("id")) for m in raw_list if isinstance(m, dict) and m.get("id")]
-            return {
-                "ok": True,
-                "models": ids,
-                "count": len(ids),
-                "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
-            }
-        except Exception as e:
-            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        probe_timeout = min(float(self._timeout), 12.0)
+        for attempt in range(2):
+            try:
+                resp = await self._client.get(
+                    f"{self._base_url}/models", headers=self._headers(), timeout=probe_timeout
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                raw_list = data.get("data", []) if isinstance(data, dict) else data
+                ids = [str(m.get("id")) for m in raw_list if isinstance(m, dict) and m.get("id")]
+                return {
+                    "ok": True,
+                    "models": ids,
+                    "count": len(ids),
+                    "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+                }
+            except httpx.TimeoutException as e:
+                if attempt == 0:
+                    await asyncio.sleep(0.35)
+                    continue
+                return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            except Exception as e:
+                return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": False, "error": "health probe failed"}
 
     # ── گفت‌وگو ───────────────────────────────────────────────────────────
     async def chat_detailed(
@@ -635,10 +642,24 @@ async def diagnose_llm_connectivity(
                     out["recommendations"] = [
                         "برای تست محلی: WireGuard را روشن کنید. برای تست از هاست cPanel: آدرس عمومی HTTPS در .env هاست بگذارید یا peyja bridge-worker بزنید."
                     ]
+                elif tcp_info.get("tcp_reachable") and "readtimeout" in low:
+                    out["diagnosis_code"] = "upstream_read_timeout"
+                    out["diagnosis_fa"] = (
+                        f"اتصال TCP به {host}:{port} در {tcp_info.get('tcp_latency_ms')}ms باز است، "
+                        "اما سرویس Qwen/تانل پشت پروکسی به درخواست GET /models پاسخ نداد (ReadTimeout)."
+                    )
+                    out["recommendations"] = [
+                        f"از ترمینال سلامت تانل و سرویس مدل را چک کنید: curl -i --max-time 15 {eff_url}/models",
+                        "روی سرور GPU بررسی کنید پروکسی/تانل به پورت داخلی Qwen و سرویس vLLM/Ollama زنده باشد.",
+                        "در صورت خاموش‌بودن موقت تانل HTTPS، می‌توانید با `peyja bridge-worker` از روی کامپیوترِ متصل به WireGuard کارهای معطل را پردازش کنید.",
+                    ]
                 else:
                     out["diagnosis_fa"] = (
                         "زمان اتصال به سرور مدل به پایان رسید (فایروال یا خاموشی مدل)."
                     )
+                    out["recommendations"] = [
+                        f"دسترسی از سرور را بررسی کنید: curl -i --max-time 15 {eff_url}/models"
+                    ]
             else:
                 out["diagnosis_code"] = "connect_error"
                 out["diagnosis_fa"] = f"اتصال برقرار نشد: {err[:140]}"

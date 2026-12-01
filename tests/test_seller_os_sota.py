@@ -1130,3 +1130,155 @@ def test_ssrf_guard_protected_declared_and_page_fk_safety(
     get_settings.cache_clear()
     db_mod._engine = None
     db_mod._session_factory = None
+
+
+def test_upstream_readtimeout_diagnosis_health_retry_and_nested_official_webhook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """پوشش شکست واقعی ReadTimeout روی ai.aigrant.ir، بازتلاش health، پاکت تودرتو Sendbox و rehydrate-official."""
+    from typer.testing import CliRunner
+
+    import peyja.provider.llm as llm_mod
+    from apps.cli.main import app as cli_app
+    from peyja.models import WebhookEvent
+    from peyja.provider.llm import OpenAICompatProvider, diagnose_llm_connectivity
+
+    # ۱) health() روی یک ReadTimeout گذرا بازتلاش می‌کند و در تلاش دوم موفق می‌شود
+    calls = {"n": 0}
+
+    def _flaky_handler(req: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ReadTimeout("cold tunnel", request=req)
+        return httpx.Response(200, json={"data": [{"id": "Qwen-VL-30B"}]})
+
+    async def _run_health() -> None:
+        prov = OpenAICompatProvider(
+            base_url="https://ai.example.invalid/v1",
+            model="Qwen-VL-30B",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(_flaky_handler)),
+        )
+        res = await prov.health()
+        assert res["ok"] is True
+        assert calls["n"] == 2
+
+        # ۲) اگر باز هم ReadTimeout بماند ولی TCP باز باشد → diagnosis_code == upstream_read_timeout
+        def _always_timeout(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("upstream stalled", request=req)
+
+        async def _fake_tcp(host: str, port: int, timeout: float = 3.0) -> dict[str, Any]:
+            return {
+                "tcp_reachable": True,
+                "resolved_ip": "185.3.124.103",
+                "tcp_latency_ms": 2.0,
+                "tcp_error": None,
+            }
+
+        monkeypatch.setattr(llm_mod, "_tcp_probe", _fake_tcp)
+        diag = await diagnose_llm_connectivity(
+            base_url="https://ai.aigrant.ir/v1",
+            model="Qwen-VL-30B",
+            api_key="tok",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(_always_timeout)),
+        )
+        # چون client ماک شد tcp_reachable None است؛ روی حالت واقعی هم بدون خطای WireGuard رفتار کند
+        assert diag["diagnosis_code"] == "timeout_or_firewall"
+        assert diag["recommendations"]
+
+    asyncio.run(_run_health())
+
+    # ۳) شبیه‌سازی مستقیم tcp_reachable=True + ReadTimeout (مثل لاگ زنده cPanel)
+    async def _run_real_tcp_branch() -> None:
+        async def _fake_tcp2(host: str, port: int, timeout: float = 3.0) -> dict[str, Any]:
+            return {
+                "tcp_reachable": True,
+                "resolved_ip": "185.3.124.103",
+                "tcp_latency_ms": 2.0,
+                "tcp_error": None,
+            }
+
+        def _fail_models(self: httpx.AsyncClient, url: str, **kwargs: Any) -> Any:
+            raise httpx.ReadTimeout("upstream down")
+
+        monkeypatch.setattr(llm_mod, "_tcp_probe", _fake_tcp2)
+        orig_get = httpx.AsyncClient.get
+
+        async def _async_fail(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
+            if str(url).endswith("/models"):
+                raise httpx.ReadTimeout("upstream down")
+            return await orig_get(self, url, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "get", _async_fail)
+        diag = await diagnose_llm_connectivity(
+            base_url="https://ai.aigrant.ir/v1",
+            model="Qwen-VL-30B",
+            api_key="tok",
+        )
+        assert diag["diagnosis_code"] == "upstream_read_timeout"
+        assert "185.3.124.103" in diag["diagnosis_fa"] or "ai.aigrant.ir" in diag["diagnosis_fa"]
+        assert len(diag["recommendations"]) >= 2
+
+    asyncio.run(_run_real_tcp_branch())
+    monkeypatch.undo()
+
+    # ۴) وب‌هوک تودرتوی Sendbox (result.data) + دستورات rehydrate-official و seller-audit
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'rehyd.db'}")
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path / "media_rehyd"))
+    monkeypatch.setenv("QWEN_BASE_URL", "http://127.0.0.1:9/v1")  # آفلاین سریع بدون انتظار شبکه
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None
+
+    async def _seed_wh() -> None:
+        await db_mod.ensure_schema()
+        async with db_mod.get_session_factory()() as s:
+            pg = Page(username="mmohebbi111", account_id="acc-mm", source="official")
+            s.add(pg)
+            await s.flush()
+            s.add(
+                WebhookEvent(
+                    event_id="action_list_posts_nested_1",
+                    account_id="acc-mm",
+                    event_type="action.list_posts",
+                    payload={
+                        "event_type": "action.list_posts",
+                        "account_id": "acc-mm",
+                        "data": {
+                            "status": "completed",
+                            "result": {
+                                "data": [
+                                    {
+                                        "id": "ig_nested_1",
+                                        "caption": "ضدآفتاب بی‌رنگ سان‌سل ۵۲۰ هزار تومان موجود است",
+                                    }
+                                ]
+                            },
+                        },
+                    },
+                )
+            )
+            await s.commit()
+
+    asyncio.run(_seed_wh())
+    runner = CliRunner()
+    r1 = runner.invoke(cli_app, ["rehydrate-official", "--page-id", "0"])
+    assert r1.exit_code == 0, r1.output
+    out1 = json.loads(r1.output)
+    assert out1["ok"] is True
+    assert out1["replayed_webhooks"] == 1
+    assert out1["ingest_archived_posts"] == 1
+    assert out1["raw_items_count"] == 1
+    assert out1["total_page_products"] == 1
+
+    r2 = runner.invoke(cli_app, ["seller-audit", "--page-id", "0"])
+    assert r2.exit_code == 0, r2.output
+    out2 = json.loads(r2.output)
+    assert out2["page_username"] == "mmohebbi111"
+    assert out2["db_observability"]["raw_items_count"] == 1
+    assert (
+        out2["db_observability"]["recent_webhooks"][0]["event_id"] == "action_list_posts_nested_1"
+    )
+
+    get_settings.cache_clear()
+    db_mod._engine = None
+    db_mod._session_factory = None

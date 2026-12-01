@@ -1,6 +1,6 @@
 # 📊 گزارش وضعیت پروژه «پیجا» + نقشه‌ی راه گام‌به‌گام
 
-**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.3-sota` — تأیید زندهٔ `doctor 12/12` و `vision_test_ok=true` روی cPanel (`Qwen-VL-30B @ https://ai.aigrant.ir/v1`, `276ms`) + **تکمیل همگام‌سازی خودکار cPanel (`vlm-probe --no-think`), گارد اسکیما و بازپرسی قیمتِ محاوره‌ای (`۵۰۰ تومن ← ۵۰۰٬۰۰۰`), هیدراتاسیون پس‌زمینه‌ای `sync-official` با سپر SSRF و `Qwen-VL`, حفاظت محصولات اعلامی در بازاستخراج, و اندپوینت چندوجهی `POST /api/seller/ingest-voice`** با **۱۹۹ تست سبز (۷۷٫۷۵٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۱»)
+**تاریخ:** ۱۵ نوامبر ۲۰۲۶ · **وضعیت:** `v0.9.4-sota` — تأیید زندهٔ پیشین روی cPanel (`Qwen-VL-30B @ https://ai.aigrant.ir/v1` با `vision_test_ok=true`, `276ms`) + **عایق‌بندی خطای `ReadTimeout` بالادستی (`upstream_read_timeout` + بازتلاش `health()` + راهنمای تفکیک‌شده در `vlm-gold`), بازگشایی تودرتوی وب‌هوک `action.list_posts` (Sendbox/Graph)، مشاهده‌پذیری کامل دیتابیس در `seller-audit`, و دستور بازپخش `rehydrate-official`** با **۲۰۰ تست سبز (۷۷٫۹۰٪ پوشش)** و **`mypy` ۰ خطا روی ۶۹ فایل** (جزئیات کامل در بخش‌های «گزارش جلسه — دور ۹ تا ۱۲»)
 
 ---
 
@@ -340,6 +340,18 @@ python -m apps.cli.main doctor
   3. **تکمیل زنجیرهٔ رسمی `@mmohebbi111` (`sync-official` ← `Qwen-VL`) + سپر امنیت و تولید:** `sync-official` اکنون قبل از فراخوانی `list_posts`, پیج رسمی (`username` + `account_id` + `ig_user_id`) را در SQLite ثبت می‌کند، وب‌هوک `action.list_posts` و دکمهٔ `sync-pending` عکس‌های پست را از URLهای عمومی (`_is_public_media_url` برای مسدودسازی کامل SSRF روی `127.0.0.1`/IPهای خصوصی/متادیتای ابری) دانلود و با `Qwen-VL-30B` استخراج می‌کنند، و بازاستخراج هرگز رکوردهای `seller_declared`/`voice_note`/`vlm_photo` را حذف نمی‌کند.
   4. **اندپوینت چندوجهی روز ۲ (`POST /api/seller/ingest-voice`) + سازگاری تولید Postgres:** ورود کاتالوگ از عکس محصول (تکی یا چندمحصوله) + ویس + متن از API و تب کاتالوگ `/dashboard` با تضمین وجود `Page` برای کلید خارجی و گارد سایز/پسوند فایل (`422`), همراه با انتخاب خودکار پیج در `seller-audit --page-id 0`.
   5. **ممیزی‌های قبلیِ `v0.9.2` (CI #53):** اسکریپت `scripts/cpanel-sync.sh`, قفل RFC 9421 روی کلاینت‌های ثبت‌شدهٔ A2A (`403` در امضای جعلی), تأیید سرور-به-سرور `ZarinpalGateway.verify_payment`, حذف هشدار `.getdata()` در Pillow 14 (`_img_pixels`), و گزارش صریح `lexicon_audit_law5_4` با **`dead_keys=[]` روی ۸۵ کلید**.
+
+---
+
+## گزارش جلسه — دور ۱۲ (`v0.9.4-sota`: تحلیل ریشه‌ای `ReadTimeout` روی `ai.aigrant.ir` + ردیابی `@mmohebbi111` و دستور `rehydrate-official`)
+
+- **تحلیل خطای زنده cPanel روی `97b32c2`:** اجرای `bash scripts/cpanel-sync.sh` (`11/12` سبز), `sync-official` (`accepted: true, event_id=action_list_posts_93d7ce50-...`) و `vlm-gold` نشان داد:
+  1. روی `https://ai.aigrant.ir/v1` اتصال TCP به `185.3.124.103:443` با `2.0ms` باز است، اما درخواست `GET /models` روی `ReadTimeout` گیر می‌افتد (`health()` قبلاً فقط ۵ ثانیه بدون بازتلاش صبر می‌کرد، `diagnose_llm_connectivity` خروجی خام `timeout_or_firewall` با `recommendations=[]` می‌داد و `vlm-gold` به اشتباه متن راهنمای WireGuard چاپ می‌کرد).
+  2. همچنین لازم بود فرمت‌های تودرتوی وب‌هوک `action.list_posts` در Sendbox/Graph (`data.result.data`, `data.posts`, ...) از دست نروند و در `seller-audit` وضعیت واقعی صفحات/پست‌های خام/فایل‌های رسانه و آخرین وب‌هوک‌ها دیده شود.
+- **اصلاحات مهندسی (`۲۰۰` تست سبز، `۷۷٫۹۰٪` پوشش، `۰` خطای `ruff`/`mypy`):**
+  1. **`OpenAICompatProvider.health()` + `diagnose_llm_connectivity` (`packages/peyja/provider/llm.py`):** افزایش timeout پروب `/models` تا سقف ۱۲ ثانیه همراه با ۱ بار بازتلاش خودکار در `httpx.TimeoutException`؛ تشخیص دقیق `diagnosis_code="upstream_read_timeout"` هنگامی که `tcp_reachable=True` باشد ولی پاسخ HTTPS نرسد (با دستورهای مشخص تشخیص `curl -i --max-time 15`).
+  2. **تفکیک راهنمای `vlm-gold` (`apps/cli/main.py`):** راهنمای WireGuard فقط برای آدرس‌های خصوصی/محلی نمایش داده می‌شود و برای دامنهٔ عمومی HTTPS راهنمای پروکسی/تونل بالادستی چاپ می‌گردد.
+  3. **بازگشایی تودرتوی `action.list_posts` (`packages/peyja/loop/dispatcher.py`) + مشاهده‌پذیری و بازپخش (`apps/cli/main.py`):** افزودن `_extract_posts_list` بازگشتی در `ingest_official_posts_event`, افزودن بخش `db_observability` (تعداد `raw_items`، `media_files`، فهرست پیج‌ها و ۵ وب‌هوک اخیر) به `seller-audit`، و افزودن دستور **`rehydrate-official --page-id 0`** برای بازپخش وب‌هوک‌های ذخیره‌شدهٔ `action.list_posts`، دانلود عکس و استخراج کامل با `Qwen-VL-30B`.
 
 ---
 

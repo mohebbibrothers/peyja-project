@@ -402,27 +402,38 @@ async def learn_from_seller_echo(
     return {"product_id": product.id, "price_toman": int(cand.value_toman)}
 
 
+def _extract_posts_list(data: Any, depth: int = 0) -> list[dict[str, Any]]:
+    """استخراج ایمن آرایه پست‌ها از ساختارهای تودرتوی Sendbox / Graph API."""
+    if depth > 3 or data is None:
+        return []
+    if isinstance(data, list):
+        return [p for p in data if isinstance(p, dict)]
+    if isinstance(data, dict):
+        for k in ("posts", "media", "items", "result", "response", "output", "data"):
+            if k in data and data[k] is not None:
+                found = _extract_posts_list(data[k], depth + 1)
+                if found:
+                    return found
+    return []
+
+
 async def ingest_official_posts_event(
     session: AsyncSession, payload: dict[str, Any]
 ) -> dict[str, Any] | None:
     """دریافت نتیجه `action.list_posts` از وب‌هوک رسمی و ساخت فوری کاتالوگ بدون نیاز به Data API."""
-    if str(payload.get("event_type", "")) != "action.list_posts":
+    ev_type = str(payload.get("event_type", ""))
+    if ev_type != "action.list_posts" and str(payload.get("action", "")) != "list_posts":
         return None
     account_id = str(payload.get("account_id") or "")
     data = payload.get("data") or {}
-    if isinstance(data, list):
-        posts = data
-        username = ""
-        ig_user_id = None
-    elif isinstance(data, dict):
-        posts = (
-            data.get("posts") or data.get("media") or data.get("items") or data.get("data") or []
-        )
-        username = str(data.get("username") or "")
-        ig_user_id = str(data.get("instagram_user_id") or data.get("user_id") or "") or None
-    else:
-        return None
-    if not isinstance(posts, list) or not posts:
+    posts = _extract_posts_list(data)
+    username = str(data.get("username") or "") if isinstance(data, dict) else ""
+    ig_user_id = (
+        (str(data.get("instagram_user_id") or data.get("user_id") or "") or None)
+        if isinstance(data, dict)
+        else None
+    )
+    if not posts:
         return None
 
     page: Page | None = None

@@ -52,5 +52,5 @@ bash "$REPO_ROOT/scripts/peyja.sh" doctor
 echo "🧠 تست زنده Qwen-VL-30B (متن + تصویر ۶۴×۶۴) ..."
 bash "$REPO_ROOT/scripts/peyja.sh" vlm-probe --chat-test --vision-test --no-think
 
-echo "📊 گزارش ممیزی فروشنده (صفحه ۱) ..."
-bash "$REPO_ROOT/scripts/peyja.sh" seller-audit --page-id 1
+echo "📊 گزارش ممیزی فروشنده (انتخاب خودکار صفحه) ..."
+bash "$REPO_ROOT/scripts/peyja.sh" seller-audit --page-id 0
